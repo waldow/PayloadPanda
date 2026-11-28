@@ -26,6 +26,7 @@ public partial class RequestWorkspaceViewModel : ObservableObject
     private readonly SavedRequestService _savedRequestService;
     private CancellationTokenSource? _cts;
     private bool _suppressChangeNotifications;
+    internal long EditRevision { get; private set; }
 
     public RequestWorkspaceViewModel(MainViewModel owner, HttpService httpService,
         RawSocketService rawSocketService, PersistenceService persistenceService,
@@ -423,6 +424,7 @@ public partial class RequestWorkspaceViewModel : ObservableObject
 
     public void ResetToBlank()
     {
+        EditRevision++;
         _suppressChangeNotifications = true;
         ActiveSavedRequestId = null;
         ActiveCollectionId = null;
@@ -483,13 +485,13 @@ public partial class RequestWorkspaceViewModel : ObservableObject
     }
 
     /// <summary>The tab's request was just saved into a collection: it now belongs to that item.</summary>
-    public void LinkToCollectionItem(CollectionModel collection, CollectionItem item)
+    internal void LinkToCollectionItem(CollectionModel collection, CollectionItem item, long savedRevision)
     {
         ActiveSavedRequestId = null;
         ActiveCollectionId = collection.Id;
         ActiveCollectionItemId = item.Id;
         ActiveRequestName = item.Name;
-        IsDirty = false;
+        IsDirty = EditRevision != savedRevision;
         RefreshTitleAndSession();
     }
 
@@ -650,21 +652,22 @@ public partial class RequestWorkspaceViewModel : ObservableObject
 
     // Writes what a script set or unset back to whoever stores that layer. Local values
     // (pm.variables.set) belong to the send and are never stored.
-    private void ApplyVariableChanges(VariableOwners owners, VariableScopes before, ScriptResult result)
+    private async Task ApplyVariableChangesAsync(VariableOwners owners, VariableScopes before, ScriptResult result)
     {
         var after = result.Scopes;
 
         if (Differs(before.Collection, after.Collection))
         {
-            if (owners.Collection is null)
+            var collection = _owner.Collections.Find(owners.Collection?.Id);
+            if (collection is null)
             {
                 result.Console.Add(new ScriptConsoleLine("warn",
                     "Collection variables set by the script weren't kept: this request isn't in a collection."));
             }
             else
             {
-                Apply(owners.Collection.Variables, before.Collection, after.Collection);
-                _owner.Collections.SaveInBackground(owners.Collection);
+                Apply(collection.Variables, before.Collection, after.Collection);
+                _owner.Collections.SaveInBackground(collection);
             }
         }
 
@@ -677,15 +680,19 @@ public partial class RequestWorkspaceViewModel : ObservableObject
             }
             else
             {
-                Apply(owners.Environment.Variables, before.Environment, after.Environment);
-                _owner.Environments.SaveInBackground(owners.Environment);
+                await UpdateEnvironmentAsync(owners.Environment.Id, before.Environment, after.Environment);
             }
         }
 
         if (Differs(before.Globals, after.Globals))
         {
-            Apply(owners.Globals.Variables, before.Globals, after.Globals);
-            _owner.Environments.SaveInBackground(owners.Globals);
+            await UpdateEnvironmentAsync(null, before.Globals, after.Globals);
+        }
+
+        async Task UpdateEnvironmentAsync(Guid? id, IReadOnlyDictionary<string, string> old, IReadOnlyDictionary<string, string> current)
+        {
+            if (!await _owner.Environments.UpdateVariablesAsync(id, target => Apply(target.Variables, old, current)))
+                result.Console.Add(new ScriptConsoleLine("warn", _owner.Environments.LastError));
         }
 
         static bool Differs(IReadOnlyDictionary<string, string> old, IReadOnlyDictionary<string, string> current) =>
@@ -733,6 +740,9 @@ public partial class RequestWorkspaceViewModel : ObservableObject
             return;
         }
 
+        if (!ScopesAvailable())
+            return;
+
         // Snapshot before the first await: the plain request (placeholders as typed, no
         // injected Origin header), so history entries stay clean and hold no variable values.
         var historyModel = isPreflight ? null : BuildRequestModel();
@@ -763,7 +773,7 @@ public partial class RequestWorkspaceViewModel : ObservableObject
                 };
                 var chain = scripts.PreRequest;
                 preResult = await Task.Run(() => ScriptRunner.Run(context, chain, cts.Token));
-                ApplyVariableChanges(owners, scopes, preResult);
+                await ApplyVariableChangesAsync(owners, scopes, preResult);
                 ShowScriptOutput(preResult, null);
                 if (!preResult.Succeeded)
                 {
@@ -818,7 +828,7 @@ public partial class RequestWorkspaceViewModel : ObservableObject
                 };
                 var chain = scripts.Test;
                 testResult = await Task.Run(() => ScriptRunner.Run(context, chain, cts.Token));
-                ApplyVariableChanges(owners, scopes, testResult);
+                await ApplyVariableChangesAsync(owners, scopes, testResult);
             }
             if (preResult is not null || testResult is not null)
                 ShowScriptOutput(preResult, testResult);
@@ -903,6 +913,14 @@ public partial class RequestWorkspaceViewModel : ObservableObject
         ClearResponse();
         if (preResult is not null)
             ShowScriptOutput(preResult, null);
+    }
+
+    private bool ScopesAvailable()
+    {
+        if (_owner.Environments.IsLoaded && (!ActiveCollectionId.HasValue || _owner.Collections.IsLoaded))
+            return true;
+        StatusText = "Request variables and scripts are unavailable until their libraries finish loading.";
+        return false;
     }
 
     private bool TryPrepareUrl()
@@ -1049,6 +1067,9 @@ public partial class RequestWorkspaceViewModel : ObservableObject
     [RelayCommand]
     public void CopyAsCurl()
     {
+        if (!ScopesAvailable())
+            return;
+
         if (string.IsNullOrWhiteSpace(RequestUrl))
         {
             StatusText = "Please enter a URL";
@@ -1091,6 +1112,7 @@ public partial class RequestWorkspaceViewModel : ObservableObject
             if (ActiveCollectionItemId.HasValue && await _owner.Collections.SaveTabToItemAsync(this))
                 return;
 
+            var savedRevision = EditRevision;
             var requestModel = BuildRequestModel();
 
             if (ActiveSavedRequestId.HasValue)
@@ -1122,7 +1144,7 @@ public partial class RequestWorkspaceViewModel : ObservableObject
                     existing.SecretsUnreadable = false;
                     _owner.MoveSavedRequestToTop(existing);
                     ActiveRequestName = existing.Name;
-                    IsDirty = false;
+                    IsDirty = EditRevision != savedRevision;
                     StatusText = $"Saved \"{existing.Name}\"";
                     return;
                 }
@@ -1141,7 +1163,7 @@ public partial class RequestWorkspaceViewModel : ObservableObject
             ActiveSavedRequestId = saved.Id;
             ActiveRequestName = saved.Name;
             _owner.SavedRequests.Insert(0, saved);
-            IsDirty = false;
+            IsDirty = EditRevision != savedRevision;
             StatusText = $"Saved \"{saved.Name}\"";
         }
         catch (Exception ex)
@@ -1525,58 +1547,12 @@ public partial class RequestWorkspaceViewModel : ObservableObject
             return model.CorsRequestHeaders.Trim();
 
         var composed = RequestComposer.Compose(model, includeClientDefaults: false, methodOverride, ComposeOptions.Describe);
-        var headers = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (key, value) in composed.Headers)
-        {
-            if (!IsBrowserControlledHeader(key) && !IsCorsSafelistedHeader(key, value))
-                headers.Add(key.ToLowerInvariant());
-        }
-
-        return string.Join(", ", headers);
-    }
-
-    // Headers page scripts can't set (the Fetch "forbidden request-header" names, plus
-    // User-Agent which browsers ignore), so they never appear in a preflight's list.
-    private static readonly HashSet<string> BrowserControlledHeaders = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "Accept-Charset", "Accept-Encoding", "Connection", "Content-Length", "Cookie", "Cookie2",
-        "Date", "DNT", "Expect", "Host", "Keep-Alive", "Origin", "Referer", "Set-Cookie", "TE",
-        "Trailer", "Transfer-Encoding", "Upgrade", "User-Agent", "Via"
-    };
-
-    private static bool IsBrowserControlledHeader(string key)
-    {
-        key = key.Trim();
-        return BrowserControlledHeaders.Contains(key) ||
-               key.StartsWith("Access-Control-Request-", StringComparison.OrdinalIgnoreCase) ||
-               key.StartsWith("Proxy-", StringComparison.OrdinalIgnoreCase) ||
-               key.StartsWith("Sec-", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static bool IsCorsSafelistedHeader(string key, string value)
-    {
-        key = key.Trim();
-        if (key.Equals("Accept", StringComparison.OrdinalIgnoreCase) ||
-            key.Equals("Accept-Language", StringComparison.OrdinalIgnoreCase) ||
-            key.Equals("Content-Language", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        return key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase) &&
-               IsCorsSafelistedContentType(value);
-    }
-
-    private static bool IsCorsSafelistedContentType(string value)
-    {
-        var contentType = (value ?? string.Empty).Split(';', 2)[0].Trim();
-        return contentType.Equals("application/x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase) ||
-               contentType.Equals("multipart/form-data", StringComparison.OrdinalIgnoreCase) ||
-               contentType.Equals("text/plain", StringComparison.OrdinalIgnoreCase);
+        return CorsAnalyzer.RequestedHeaderNames(composed.Headers);
     }
 
     private void PopulateFromRequest(RequestModel request)
     {
+        EditRevision++;
         SelectedMethod = request.Method;
         RequestUrl = request.Url;
 
@@ -1813,6 +1789,7 @@ public partial class RequestWorkspaceViewModel : ObservableObject
         if (_suppressChangeNotifications)
             return;
 
+        EditRevision++;
         RefreshBodySummaries();
         IsDirty = true;
         if (refreshTitle)

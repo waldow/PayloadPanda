@@ -8,7 +8,23 @@ public class RequestTabSessionService
 {
     private static string SessionFilePath => Path.Combine(AppPaths.DataFolder, "tabs.json");
 
+    private readonly SemaphoreSlim _saveGate = new(1, 1);
+
     public async Task SaveAsync(RequestTabSession session)
+    {
+        // Take a place in the queue before dispatching the expensive work.
+        await _saveGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await Task.Run(() => WriteSessionAsync(session)).ConfigureAwait(false);
+        }
+        finally
+        {
+            _saveGate.Release();
+        }
+    }
+
+    private static async Task WriteSessionAsync(RequestTabSession session)
     {
         var encrypted = new RequestTabSession
         {
@@ -34,18 +50,15 @@ public class RequestTabSessionService
 
     public async Task<RequestTabSession?> LoadAsync()
     {
-        if (!File.Exists(SessionFilePath))
-            return null;
-
         try
         {
             var json = await File.ReadAllTextAsync(SessionFilePath).ConfigureAwait(false);
             var session = JsonSerializer.Deserialize<RequestTabSession>(json, JsonDefaults.Read);
-            if (session is null)
-                return null;
+            if (session?.Tabs is null)
+                throw new JsonException("Expected a tab session containing a list of tabs.");
 
-            session.Tabs ??= [];
-            session.Tabs.RemoveAll(tab => tab?.Request is null);
+            if (session.Tabs.Any(tab => tab?.Request is null))
+                throw new JsonException("A saved tab is missing its request.");
             foreach (var tab in session.Tabs)
             {
                 tab.Request.Normalize();
@@ -54,7 +67,7 @@ public class RequestTabSessionService
 
             return session;
         }
-        catch
+        catch (FileNotFoundException)
         {
             return null;
         }

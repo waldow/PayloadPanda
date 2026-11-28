@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Numerics;
 using PayloadPanda.Models;
 
 namespace PayloadPanda.Services;
@@ -12,6 +14,67 @@ public static class CorsAnalyzer
 {
     // Methods a browser never needs Access-Control-Allow-Methods to permit.
     private static readonly string[] SafelistedMethods = ["GET", "HEAD", "POST"];
+
+    private static readonly HashSet<string> BrowserControlledHeaders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Accept-Charset", "Accept-Encoding", "Connection", "Content-Length", "Cookie", "Cookie2",
+        "Date", "DNT", "Expect", "Host", "Keep-Alive", "Origin", "Permissions-Policy", "Referer",
+        "Set-Cookie", "TE", "Trailer", "Transfer-Encoding", "Upgrade", "User-Agent", "Via"
+    };
+
+    internal static string RequestedHeaderNames(IEnumerable<KeyValuePair<string, string>> headers)
+    {
+        var unsafeNames = new SortedSet<string>(StringComparer.Ordinal);
+        var safeNames = new HashSet<string>(StringComparer.Ordinal);
+        long safeValueSize = 0;
+        foreach (var (key, rawValue) in headers)
+        {
+            var name = key.Trim().ToLowerInvariant();
+            var value = rawValue.Trim(' ', '\t');
+            if (BrowserControlledHeaders.Contains(name) || name.StartsWith("access-control-request-", StringComparison.Ordinal) ||
+                name.StartsWith("proxy-", StringComparison.Ordinal) || name.StartsWith("sec-", StringComparison.Ordinal))
+                continue;
+
+            if (IsSafelisted(name, value))
+            {
+                safeNames.Add(name);
+                safeValueSize += value.Length;
+            }
+            else
+                unsafeNames.Add(name);
+        }
+        if (safeValueSize > 1024)
+            unsafeNames.UnionWith(safeNames);
+        return string.Join(", ", unsafeNames);
+    }
+
+    private static bool IsSafelisted(string name, string value)
+    {
+        // Fetch header values are byte strings. Each Latin-1 code point represents one byte.
+        if (value.Length > 128 || value.Any(c => c > 255))
+            return false;
+
+        static bool UnsafeByte(char c) => (c < ' ' && c != '\t') || c == '\x7f' || "\"():<>?@[\\]{}".Contains(c);
+        return name switch
+        {
+            "accept" => !value.Any(UnsafeByte),
+            "accept-language" or "content-language" => value.All(c => char.IsAsciiLetterOrDigit(c) || " *,-.;=".Contains(c)),
+            "content-type" => !value.Any(UnsafeByte) && value.Split(';', 2)[0].Trim(' ', '\t').ToLowerInvariant()
+                is "application/x-www-form-urlencoded" or "multipart/form-data" or "text/plain",
+            "range" => IsSingleRange(value),
+            _ => false
+        };
+    }
+
+    private static bool IsSingleRange(string value)
+    {
+        if (!value.StartsWith("bytes=", StringComparison.Ordinal) || value.AsSpan(6).ContainsAnyExcept("0123456789-"))
+            return false;
+        var bounds = value[6..].Split('-', 2);
+        return bounds.Length == 2 &&
+            BigInteger.TryParse(bounds[0], NumberStyles.None, CultureInfo.InvariantCulture, out var start) &&
+            (bounds[1].Length == 0 || (BigInteger.TryParse(bounds[1], NumberStyles.None, CultureInfo.InvariantCulture, out var end) && start <= end));
+    }
 
     public static CorsAnalysisResult Analyze(
         string origin,

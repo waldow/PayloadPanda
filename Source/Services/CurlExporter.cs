@@ -81,7 +81,19 @@ public static class CurlExporter
             sb.Append($" -X {composed.Method}");
 
         if (request.FollowRedirects)
-            sb.Append(" -L");
+        {
+            // curl restricts Authorization and Cookie itself, but forwards custom headers with -L.
+            bool hasCustomCredential = composed.Headers.Any(h => RequestSecrets.IsCredentialHeader(h.Key, request) &&
+                !h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase) &&
+                !h.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase));
+            if (hasCustomCredential)
+                warnings.Add("automatic redirects were omitted to keep custom credential headers on the original origin");
+            else
+                sb.Append(" -L");
+        }
+
+        if (composed.Uri.AbsoluteUri.IndexOfAny(['[', ']', '{', '}']) >= 0)
+            sb.Append(" --globoff");
 
         sb.Append($" --max-time {Math.Clamp(request.TimeoutSeconds, 1, 300)}");
         sb.Append(' ').Append(Quote(composed.Uri.AbsoluteUri, style));

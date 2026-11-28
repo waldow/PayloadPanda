@@ -132,6 +132,60 @@ public class ResponseFramerTests
         Assert.DoesNotContain("Cookie:", await second, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData("HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\nhello")]
+    [InlineData("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n")]
+    [InlineData("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx!!0\r\n\r\n")]
+    public async Task Raw_mode_reports_an_interrupted_message(string incomplete)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var server = ServeAsync(listener, incomplete, Task.CompletedTask);
+        var ex = await Assert.ThrowsAsync<RawSocketException>(() => new RawSocketService().SendAsync(
+            new RequestModel { Url = Url(listener) }, CancellationToken.None));
+        await server;
+        Assert.Equal(RequestPhase.ReadResponse, ex.Diagnostics.FailedPhase);
+        Assert.Contains("before the HTTP response was complete", ex.Message);
+    }
+
+    [Fact]
+    public async Task Raw_mode_accepts_close_delimited_response_bodies()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var server = ServeAsync(listener, "HTTP/1.1 200 OK\r\n\r\nhello", Task.CompletedTask);
+        var response = await new RawSocketService().SendAsync(new RequestModel { Url = Url(listener) }, CancellationToken.None);
+        await server;
+        Assert.Equal("hello", response.Body);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Redirects_scope_cookie_and_configured_auth_header_to_the_origin(bool sameOrigin)
+    {
+        using var first = new TcpListener(IPAddress.Loopback, 0);
+        using var other = new TcpListener(IPAddress.Loopback, 0);
+        first.Start();
+        other.Start();
+        var destination = sameOrigin ? first : other;
+        var redirect = ServeAsync(first, $"HTTP/1.1 302 Found\r\nLocation: {Url(destination)}next\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", Task.CompletedTask);
+        var request = new RequestModel
+        {
+            Url = Url(first), Method = HttpMethodType.POST, AuthMode = AuthMode.ApiKey, ApiKeyHeader = "Custom", ApiKeyValue = "sample",
+            Headers = [new() { Key = "Cookie", Value = "marker=one" }, new() { Key = "X-Trace", Value = "keep" }]
+        };
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var sending = new HttpService().SendAsync(request, timeout.Token);
+        Assert.Contains("Custom: sample", await redirect.WaitAsync(timeout.Token));
+        var received = await ServeAsync(destination, "HTTP/1.1 204 No Content\r\n\r\n", Task.CompletedTask).WaitAsync(timeout.Token);
+        Assert.Equal(204, (await sending).StatusCode);
+        Assert.StartsWith("GET /next ", received);
+        Assert.Contains("X-Trace: keep", received);
+        Assert.Equal(sameOrigin, received.Contains("Custom: sample"));
+        Assert.Equal(sameOrigin, received.Contains("Cookie: marker=one"));
+    }
+
     private static string Url(TcpListener listener) =>
         $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/";
 

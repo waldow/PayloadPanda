@@ -9,34 +9,32 @@ public class HttpService
 {
     public bool SslVerification { get; set; } = true;
 
-    // One client per (sslVerification, followRedirects) combination, reused across
-    // requests so connections are pooled instead of exhausting sockets with a new
-    // HttpClient per send. Timeouts are applied per request via a linked token.
-    private readonly Dictionary<(bool Ssl, bool Redirects), HttpClient> _clients = [];
+    // Connections are pooled separately for each certificate policy.
+    private readonly Dictionary<bool, HttpClient> _clients = [];
     private readonly object _clientsLock = new();
 
-    private HttpClient GetClient(bool followRedirects)
+    private HttpClient GetClient()
     {
-        var key = (Ssl: SslVerification, Redirects: followRedirects);
+        var verifySsl = SslVerification;
         lock (_clientsLock)
         {
-            if (_clients.TryGetValue(key, out var existing))
+            if (_clients.TryGetValue(verifySsl, out var existing))
                 return existing;
 
             var handler = new SocketsHttpHandler
             {
-                AllowAutoRedirect = key.Redirects,
+                AllowAutoRedirect = false,
                 // No cookie jar: a Set-Cookie from one response must not silently ride along
                 // on later requests. Only a Cookie row in the Headers grid sends cookies, so
                 // the request matches the cURL export and the raw-socket transport.
                 UseCookies = false,
                 PooledConnectionLifetime = TimeSpan.FromMinutes(5)
             };
-            if (!key.Ssl)
+            if (!verifySsl)
                 handler.SslOptions.RemoteCertificateValidationCallback = (_, _, _, _) => true;
 
             var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-            _clients[key] = client;
+            _clients[verifySsl] = client;
             return client;
         }
     }
@@ -44,33 +42,14 @@ public class HttpService
     public async Task<ResponseModel> SendAsync(RequestModel request, CancellationToken ct)
     {
         var composed = RequestComposer.Compose(request, includeClientDefaults: true);
-        var client = GetClient(request.FollowRedirects);
+        var client = GetClient();
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(request.TimeoutSeconds, 1, 300)));
         var token = timeoutCts.Token;
 
-        using var httpRequest = new HttpRequestMessage(ToHttpMethod(composed.Method), composed.Uri);
-
-        // The body streams from memory and files at send time; files aren't read before that.
-        HttpContent? content = composed.HasBody ? new WireBodyContent(composed.Body) : null;
-        foreach (var (key, value) in composed.Headers)
-        {
-            if (httpRequest.Headers.TryAddWithoutValidation(key, value))
-                continue;
-
-            // Content-Type and the other Content-* headers belong to HttpContent; the
-            // request-header collection rejects them. A request without a body still
-            // carries them, since some APIs insist on Content-Type even for a GET.
-            content ??= new ByteArrayContent([]);
-            content.Headers.TryAddWithoutValidation(key, value);
-        }
-        httpRequest.Content = content;
-
         var sw = Stopwatch.StartNew();
-        using var httpResponse = await client
-            .SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, token)
-            .ConfigureAwait(false);
+        using var httpResponse = await SendFollowingRedirectsAsync(client, composed, request, token).ConfigureAwait(false);
         await using var stream = await httpResponse.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
         var (bodyBytes, truncated) = await ResponseText
             .ReadCappedAsync(stream, ResponseText.MaxBodyBytes, token)
@@ -96,6 +75,55 @@ public class HttpService
             ResponseSize = bodyBytes.Length,
             IsTruncated = truncated
         };
+    }
+
+    private static async Task<HttpResponseMessage> SendFollowingRedirectsAsync(
+        HttpClient client, ComposedRequest composed, RequestModel request, CancellationToken token)
+    {
+        var method = ToHttpMethod(composed.Method);
+        var uri = composed.Uri;
+        var headers = composed.Headers.ToList();
+        var dropContent = false;
+        for (var redirects = 0; ; redirects++)
+        {
+            using var message = new HttpRequestMessage(method, uri);
+            if (composed.HasBody && !dropContent)
+                message.Content = new WireBodyContent(composed.Body);
+            foreach (var (key, value) in headers)
+            {
+                if (!message.Headers.TryAddWithoutValidation(key, value) && !dropContent)
+                {
+                    message.Content ??= new ByteArrayContent([]);
+                    message.Content.Headers.TryAddWithoutValidation(key, value);
+                }
+            }
+
+            var response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+            var status = (int)response.StatusCode;
+            if (!request.FollowRedirects || redirects >= 50 || status is not (300 or 301 or 302 or 303 or 307 or 308) ||
+                response.Headers.Location is not { } location || !Uri.TryCreate(uri, location, out var next) ||
+                next.Scheme is not ("https" or "http") || (uri.Scheme == "https" && next.Scheme == "http"))
+                return response;
+
+            response.Dispose();
+            // Match HttpClient's credential handling on each hop. A custom credential or
+            // explicit cookie is scoped to the original origin, including scheme and port.
+            headers.RemoveAll(h => h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase) ||
+                                   h.Key.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase));
+            if (uri.Scheme != next.Scheme || !uri.IdnHost.Equals(next.IdnHost, StringComparison.OrdinalIgnoreCase) || uri.Port != next.Port)
+            {
+                headers.RemoveAll(h => RequestSecrets.IsCredentialHeader(h.Key, request) ||
+                    h.Key.Equals("Host", StringComparison.OrdinalIgnoreCase));
+            }
+            if ((status == 303 && method != HttpMethod.Head && method != HttpMethod.Get) ||
+                (status is 300 or 301 or 302 && method == HttpMethod.Post))
+            {
+                method = HttpMethod.Get;
+                dropContent = true;
+                headers.RemoveAll(h => h.Key.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase));
+            }
+            uri = next;
+        }
     }
 
     private static void AddRawHeaders(List<KeyValuePair<string, string>> target, HttpHeadersNonValidated source)

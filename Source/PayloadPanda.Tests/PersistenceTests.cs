@@ -128,6 +128,14 @@ public class RequestSecretsTests
 
 public class AiImportConversionTests
 {
+    [Theory]
+    [InlineData("https://API.OPENAI.COM:443/v1/chat/completions", true)]
+    [InlineData("http://api.openai.com/v1/chat/completions", false)]
+    [InlineData("https://api.openai.com:8443/v1/chat/completions", false)]
+    [InlineData("https://example.test/v1/chat/completions", false)]
+    public void Environment_credential_requires_the_OpenAI_origin(string url, bool allowed) =>
+        Assert.Equal(allowed, AiImportService.IsOpenAiOrigin(new Uri(url)));
+
     [Fact]
     public void Unknown_enum_strings_fall_back_to_defaults_and_null_rows_are_dropped()
     {

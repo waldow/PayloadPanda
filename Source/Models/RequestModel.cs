@@ -121,7 +121,7 @@ public class RequestModel
         }
 
         BodyMode = BodyMode.Raw;
-        if (!Headers.Any(h => h.Key.Trim().Equals("Content-Type", StringComparison.OrdinalIgnoreCase)))
+        if (!Headers.Any(h => h.IsEnabled && h.Key.Trim().Equals("Content-Type", StringComparison.OrdinalIgnoreCase)))
             Headers.Add(new HeaderItemData { Key = "Content-Type", Value = "application/x-www-form-urlencoded" });
     }
 

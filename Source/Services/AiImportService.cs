@@ -87,7 +87,7 @@ public class AiImportService
 
         // The OPENAI_API_KEY fallback is only ever sent to OpenAI itself, never to a
         // custom endpoint the variable wasn't meant for.
-        var isOpenAi = endpointUri.Host.Equals("api.openai.com", StringComparison.OrdinalIgnoreCase);
+        var isOpenAi = IsOpenAiOrigin(endpointUri);
         var apiKey = !string.IsNullOrWhiteSpace(_configuredApiKey)
             ? _configuredApiKey
             : isOpenAi ? Environment.GetEnvironmentVariable("OPENAI_API_KEY") : null;
@@ -168,6 +168,9 @@ public class AiImportService
 
         return result;
     }
+
+    internal static bool IsOpenAiOrigin(Uri uri) => uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort &&
+        uri.IdnHost.Equals("api.openai.com", StringComparison.OrdinalIgnoreCase);
 
     private async Task<string> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {

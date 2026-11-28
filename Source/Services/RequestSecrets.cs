@@ -66,6 +66,10 @@ public static class RequestSecrets
         return ok;
     }
 
+    internal static bool IsCredentialHeader(string name, RequestModel request) =>
+        IsSensitiveHeaderName(name) || (request.AuthMode == AuthMode.ApiKey &&
+            name.Equals(request.ApiKeyHeader?.Trim(), StringComparison.OrdinalIgnoreCase));
+
     internal static bool IsSensitiveHeaderName(string name) =>
         SensitiveHeaderNames.Contains(name.Trim()) || ContainsSensitiveFragment(name);
 

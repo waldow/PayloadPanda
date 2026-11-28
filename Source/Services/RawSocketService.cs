@@ -282,6 +282,9 @@ public class RawSocketService
                 break;
         }
 
+        if (ms.Length > 0 && !framer.AcceptsEndOfStream)
+            throw new IOException("The connection closed before the HTTP response was complete.");
+
         return (ms.ToArray(), firstByteMs, false);
     }
 

@@ -3,6 +3,7 @@ namespace PayloadPanda.Models;
 public class RequestTabSession
 {
     public int SelectedIndex { get; set; }
+    [System.Text.Json.Serialization.JsonRequired]
     public List<RequestTabDraft> Tabs { get; set; } = [];
 }
 
@@ -17,6 +18,7 @@ public class RequestTabDraft
     public int SelectedRequestTabIndex { get; set; }
     public int SelectedResponseTabIndex { get; set; }
     public bool IsDirty { get; set; }
+    [System.Text.Json.Serialization.JsonRequired]
     public RequestModel Request { get; set; } = new();
 
     /// <summary>Set on load when a stored secret couldn't be decrypted (left empty). Not persisted.</summary>

@@ -25,6 +25,8 @@ public partial class EnvironmentsViewModel : ObservableObject
     private readonly MainViewModel _owner;
     private readonly EnvironmentService _service;
     private bool _rebuildingChoices;
+    private readonly SemaphoreSlim _updateGate = new(1, 1);
+    public bool IsLoaded { get; private set; }
 
     public EnvironmentsViewModel(MainViewModel owner, EnvironmentService service)
     {
@@ -67,6 +69,8 @@ public partial class EnvironmentsViewModel : ObservableObject
         foreach (var environment in await _service.LoadAllAsync())
             Items.Add(environment);
         RebuildChoices(_owner.CurrentSettings.ActiveEnvironmentId);
+        IsLoaded = true;
+        ManageCommand.NotifyCanExecuteChanged();
     }
 
     public void Activate(Guid? id) =>
@@ -76,7 +80,7 @@ public partial class EnvironmentsViewModel : ObservableObject
 
     public async Task<bool> AddAsync(EnvironmentModel environment)
     {
-        if (!await TrySaveAsync(environment))
+        if (!await TrySaveAsync(environment, isGlobals: false))
             return false;
 
         Items.Add(environment);
@@ -92,8 +96,7 @@ public partial class EnvironmentsViewModel : ObservableObject
         if (!result.IsGlobals)
             return await AddAsync(result.Environment) ? result : null;
 
-        MergeInto(Globals, result.Environment);
-        if (!await TrySaveAsync(Globals))
+        if (!await UpdateVariablesAsync(null, target => MergeInto(target, result.Environment)))
             return null;
         RefreshTabs();
         return result;
@@ -111,42 +114,75 @@ public partial class EnvironmentsViewModel : ObservableObject
     }
 
     /// <summary>Takes over the edited globals and environment list (as the Environments window returns them).</summary>
-    public async Task<bool> ApplyEditsAsync(EnvironmentModel globals, IReadOnlyList<EnvironmentModel> environments)
+    public async Task<bool> ApplyEditsAsync(EnvironmentModel globals, IReadOnlyList<EnvironmentModel> environments,
+        EnvironmentModel? originalGlobals = null, IReadOnlyDictionary<Guid, EnvironmentModel>? originals = null)
     {
-        var ok = await TrySaveAsync(globals, isGlobals: true);
-        foreach (var environment in environments)
-            ok &= await TrySaveAsync(environment);
-
-        var kept = environments.Select(e => e.Id).ToHashSet();
-        foreach (var removed in Items.Where(e => !kept.Contains(e.Id)).ToList())
+        await _updateGate.WaitAsync();
+        try
         {
-            try
+            globals = globals.Clone();
+            environments = environments.Select(e => e.Clone()).ToList();
+            if (originalGlobals is not null)
+                globals.MergeUneditedVariables(originalGlobals, Globals);
+            foreach (var edited in environments)
             {
-                _service.Delete(removed.Id);
+                if (originals is not null && originals.TryGetValue(edited.Id, out var original) &&
+                    Items.FirstOrDefault(e => e.Id == edited.Id) is { } current)
+                    edited.MergeUneditedVariables(original, current);
             }
-            catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+            var kept = environments.Select(e => e.Id).ToHashSet();
+            var removed = Items.Where(e => !kept.Contains(e.Id)).Select(e => e.Id).ToList();
+            await Task.Run(() => _service.SaveEdits(globals, environments, removed));
+            var activeId = SelectedChoice?.Id;
+            globals.SecretsUnreadable = false;
+            Globals = globals;
+            Items.Clear();
+            foreach (var environment in environments.OrderBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase))
             {
-                ErrorLog.Write("Delete environment", ex);
-                LastError = $"Could not delete \"{removed.Name}\": {ex.Message}";
-                ok = false;
+                environment.SecretsUnreadable = false;
+                Items.Add(environment);
             }
+            RebuildChoices(activeId);
+            return true;
         }
-
-        var activeId = SelectedChoice?.Id;
-        Globals = globals;
-        Items.Clear();
-        foreach (var environment in environments.OrderBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase))
-            Items.Add(environment);
-        RebuildChoices(activeId);
-        RefreshTabs();
-        return ok;
+        catch (Exception ex)
+        {
+            ErrorLog.Write("Save environments", ex);
+            LastError = $"Could not save the environments: {ex.Message}";
+            return false;
+        }
+        finally
+        {
+            _updateGate.Release();
+        }
     }
 
-    /// <summary>Saves after a script changed variables; failures go to the log.</summary>
-    public void SaveInBackground(EnvironmentModel environment) => _ = TrySaveAsync(environment);
-
-    private Task<bool> TrySaveAsync(EnvironmentModel environment) =>
-        TrySaveAsync(environment, ReferenceEquals(environment, Globals));
+    // A null scope ID explicitly identifies globals. Resolve a request's captured ID
+    // after any pending editor commit, even if the user has switched environments.
+    internal async Task<bool> UpdateVariablesAsync(Guid? id, Action<EnvironmentModel> update)
+    {
+        await _updateGate.WaitAsync();
+        try
+        {
+            var current = id is null ? Globals : Items.FirstOrDefault(e => e.Id == id);
+            if (current is null)
+            {
+                LastError = "The environment was removed during the request.";
+                return false;
+            }
+            var updated = current.Clone();
+            update(updated);
+            if (!await TrySaveAsync(updated, isGlobals: id is null))
+                return false;
+            current.Variables = updated.Variables;
+            current.SecretsUnreadable = false;
+            return true;
+        }
+        finally
+        {
+            _updateGate.Release();
+        }
+    }
 
     private async Task<bool> TrySaveAsync(EnvironmentModel environment, bool isGlobals)
     {
@@ -192,19 +228,10 @@ public partial class EnvironmentsViewModel : ObservableObject
 
     // ==================== Commands ====================
 
-    [RelayCommand]
-    private async Task ManageAsync()
+    [RelayCommand(CanExecute = nameof(IsLoaded))]
+    private void Manage()
     {
-        var dialog = new Views.EnvironmentsWindow(Globals.Clone(), Items.Select(e => e.Clone()).ToList(), Active?.Id)
-        {
-            Owner = Application.Current.MainWindow
-        };
-        if (dialog.ShowDialog() != true)
-            return;
-
-        if (!await ApplyEditsAsync(dialog.Globals, dialog.Environments))
-        {
-            MessageBox.Show(LastError, "Environments", MessageBoxButton.OK, MessageBoxImage.Warning);
-        }
+        var dialog = new Views.EnvironmentsWindow(this) { Owner = Application.Current.MainWindow };
+        dialog.ShowDialog();
     }
 }

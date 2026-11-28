@@ -28,7 +28,6 @@ public partial class App : Application
         if (!_singleInstance.IsFirst)
         {
             _singleInstance.SignalFirst();
-            StartupUri = null; // no window for this instance
             Shutdown();
             return;
         }
@@ -38,6 +37,7 @@ public partial class App : Application
                 SingleInstance.BringToFront(new WindowInteropHelper(window).Handle);
         }));
 
+        StartupUri = new Uri("MainWindow.xaml", UriKind.Relative);
         base.OnStartup(e);
 
         // Last-resort handlers: surface the error instead of tearing the app down,
@@ -60,7 +60,7 @@ public partial class App : Application
         // the saved-request library (potentially thousands of files) loads after that.
         var failures = new List<string>();
         await TryLoadAsync("settings", MainViewModel.LoadSettingsFromDiskAsync, failures);
-        await MainViewModel.RestoreTabsFromDiskAsync();
+        await TryLoadAsync("tab session (tab autosave is paused for this run)", MainViewModel.RestoreTabsFromDiskAsync, failures);
         // Small and needed by any send, so before the history and the libraries.
         await TryLoadAsync("environments", MainViewModel.Environments.LoadFromDiskAsync, failures);
         await TryLoadAsync("history", MainViewModel.LoadHistoryFromDiskAsync, failures);
@@ -70,7 +70,7 @@ public partial class App : Application
             MainViewModel.RelinkTabsToCollections();
         if (failures.Count > 0)
         {
-            MessageBox.Show($"Failed to load saved data:\n\n{string.Join("\n", failures)}\n\nStarting with defaults for those.",
+            MessageBox.Show($"Failed to load saved data:\n\n{string.Join("\n", failures)}",
                 "PayloadPanda", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }

@@ -28,6 +28,27 @@ public class CurlExporterTests
         Assert.Contains("'https://api.example.com/search?q=panda&tag=a&tag=b'", Bash(request));
     }
 
+    [Theory]
+    [InlineData(CurlExportStyle.Bash)]
+    [InlineData(CurlExportStyle.Cmd)]
+    [InlineData(CurlExportStyle.PowerShell)]
+    [InlineData(CurlExportStyle.WindowsPowerShell)]
+    public void Bracketed_urls_disable_curl_globbing(CurlExportStyle style)
+    {
+        var request = new RequestModel { Url = "https://example.test/?filter[name]=value" };
+        Assert.Contains(" --globoff ", CurlExporter.Generate(request, style).Command);
+    }
+
+    [Fact]
+    public void A_custom_auth_header_stays_on_the_first_hop_in_curl()
+    {
+        var request = new RequestModel { Url = "https://example.test/", AuthMode = AuthMode.ApiKey, ApiKeyHeader = "Custom", ApiKeyValue = "sample" };
+        var result = CurlExporter.Generate(request, CurlExportStyle.Bash);
+        Assert.DoesNotContain(" -L ", result.Command);
+        Assert.Contains("Custom: sample", result.Command);
+        Assert.Contains("redirect", result.Warning);
+    }
+
     [Fact]
     public void Get_with_leftover_body_text_sends_no_body()
     {

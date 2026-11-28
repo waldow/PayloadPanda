@@ -237,6 +237,8 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     private async Task ClearHistoryAsync()
     {
+        var previous = HistoryItems.ToList();
+        var path = _persistenceService.EffectiveHistoryFilePath;
         HistoryItems.Clear();
         try
         {
@@ -244,8 +246,14 @@ public partial class MainViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            // History persistence is best-effort; the in-memory list is already cleared.
+            if (path == _persistenceService.EffectiveHistoryFilePath)
+            {
+                foreach (var item in previous)
+                    HistoryItems.Add(item);
+                TrimHistory();
+            }
             ErrorLog.Write("Clear history", ex);
+            MessageBox.Show($"Could not clear the history file: {ex.Message}", "History", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
@@ -508,6 +516,21 @@ public partial class MainViewModel : ObservableObject
         if (dialog.ShowDialog() == true)
         {
             var previousHistoryPath = _persistenceService.EffectiveHistoryFilePath;
+            var previousSetting = _settings.HistoryFilePath;
+            var candidate = new PersistenceService();
+            candidate.SetHistoryFilePath(editCopy.HistoryFilePath);
+            try
+            {
+                if (!string.Equals(Path.GetFullPath(previousHistoryPath),
+                        Path.GetFullPath(candidate.EffectiveHistoryFilePath), StringComparison.OrdinalIgnoreCase))
+                    await SwitchHistoryFileAsync(candidate, editCopy.MaxHistoryItems);
+            }
+            catch (Exception ex)
+            {
+                editCopy.HistoryFilePath = previousSetting;
+                MessageBox.Show($"Could not use the selected history file: {ex.Message}",
+                    "History", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
             _settings = editCopy;
             ApplySettings();
             try
@@ -518,12 +541,6 @@ public partial class MainViewModel : ObservableObject
             {
                 MessageBox.Show($"Settings applied but could not be saved to disk: {ex.Message}",
                     "Settings", MessageBoxButton.OK, MessageBoxImage.Warning);
-            }
-
-            if (!string.Equals(Path.GetFullPath(previousHistoryPath),
-                    Path.GetFullPath(_persistenceService.EffectiveHistoryFilePath), StringComparison.OrdinalIgnoreCase))
-            {
-                await SwitchHistoryFileAsync();
             }
         }
     }
@@ -547,18 +564,18 @@ public partial class MainViewModel : ObservableObject
     // The history file location changed. An existing file there is adopted as-is (never
     // overwritten); a new location starts from the current history, which is then merged
     // into it.
-    private async Task SwitchHistoryFileAsync()
+    private async Task SwitchHistoryFileAsync(PersistenceService candidate, int maxItems)
     {
-        var path = _persistenceService.EffectiveHistoryFilePath;
-        if (File.Exists(path))
+        if (File.Exists(candidate.EffectiveHistoryFilePath))
         {
+            var items = await candidate.LoadHistoryAsync();
             HistoryItems.Clear();
-            await LoadHistoryFromDiskAsync();
-            TrimHistory();
+            foreach (var item in items)
+                HistoryItems.Add(item);
         }
         else
         {
-            await PersistHistoryAsync(HistoryItems.ToList());
+            await candidate.SaveHistoryAsync(HistoryItems.ToList(), maxItems);
         }
     }
 
@@ -587,17 +604,12 @@ public partial class MainViewModel : ObservableObject
         try
         {
             await RestoreTabsCoreAsync();
-        }
-        catch
-        {
-            // A bad session/autosave file must never block startup; the finally
-            // block guarantees the window opens with at least one usable tab.
+            _suppressTabSessionSave = false;
         }
         finally
         {
             if (Tabs.Count == 0)
                 AddBlankTab(select: true);
-            _suppressTabSessionSave = false;
         }
 
         ScheduleTabSessionSave();
@@ -740,7 +752,7 @@ public partial class MainViewModel : ObservableObject
             };
             // The drafts are fresh copies, so encrypting and serializing them (every tab,
             // bodies included) can run off the UI thread.
-            await Task.Run(() => _tabSessionService.SaveAsync(session)).ConfigureAwait(false);
+            await _tabSessionService.SaveAsync(session).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -774,13 +786,15 @@ public partial class MainViewModel : ObservableObject
         {
             // Off the UI thread: the merge and serialization cover the whole history.
             var maxItems = _settings.MaxHistoryItems;
-            await Task.Run(() => _persistenceService.SaveHistoryAsync(snapshot, maxItems));
+            await _persistenceService.SaveHistoryAsync(snapshot, maxItems);
         }
         catch (Exception ex)
         {
             // History persistence is best-effort and runs fire-and-forget after every
             // send — a failed write must never surface as an unobserved exception.
             ErrorLog.Write("Save history", ex);
+            if (SelectedTab is { } tab)
+                tab.StatusText = $"History could not be saved: {ex.Message}";
         }
     }
 

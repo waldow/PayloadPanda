@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using PayloadPanda.Models;
@@ -96,19 +97,41 @@ public class PersistenceService
     /// </param>
     public async Task SaveHistoryAsync(IReadOnlyList<HistoryItem> history, int maxItems, bool mergeWithDisk = true)
     {
+        var path = Path.GetFullPath(EffectiveHistoryFilePath);
         await _historyWriteLock.WaitAsync().ConfigureAwait(false);
         try
         {
-            var path = EffectiveHistoryFilePath;
-            IReadOnlyList<HistoryItem> toWrite = mergeWithDisk
-                ? MergeHistory(history, await ReadHistoryFileAsync(path).ConfigureAwait(false), maxItems)
-                : history;
-            var json = JsonSerializer.Serialize(toWrite, JsonDefaults.Write);
-            await AtomicFile.WriteAllTextAsync(path, json).ConfigureAwait(false);
+            // Keep the lock acquisition and JSON processing off the dispatcher, even for a new file.
+            await Task.Run(async () =>
+            {
+                using var lease = await LockHistoryFileAsync(path).ConfigureAwait(false);
+                var onDisk = await ReadHistoryFileAsync(path).ConfigureAwait(false);
+                var toWrite = mergeWithDisk ? MergeHistory(history, onDisk, maxItems) : history;
+                var json = JsonSerializer.Serialize(toWrite, JsonDefaults.Write);
+                await AtomicFile.WriteAllTextAsync(path, json).ConfigureAwait(false);
+            }).ConfigureAwait(false);
         }
         finally
         {
             _historyWriteLock.Release();
+        }
+    }
+
+    // Keep the lock file in place. Deleting it on release can split queued writers
+    // across two files on a filesystem that permits unlinking open handles.
+    private static async Task<FileStream> LockHistoryFileAsync(string path)
+    {
+        var elapsed = Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                return new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException ex) when ((ex.HResult & 0xffff) is 11 or 32 or 33 or 35 && elapsed.Elapsed < TimeSpan.FromSeconds(10))
+            {
+                await Task.Delay(40).ConfigureAwait(false);
+            }
         }
     }
 
@@ -129,19 +152,17 @@ public class PersistenceService
 
     private static async Task<List<HistoryItem>> ReadHistoryFileAsync(string path)
     {
-        if (!File.Exists(path))
-            return [];
-
         try
         {
-            var json = await File.ReadAllTextAsync(path).ConfigureAwait(false);
-            var items = JsonSerializer.Deserialize<List<HistoryItem>>(json, JsonDefaults.Read) ?? [];
-            items.RemoveAll(i => i is null);
+            await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 4096, useAsync: true);
+            var items = await JsonSerializer.DeserializeAsync<List<HistoryItem>>(stream, JsonDefaults.Read).ConfigureAwait(false)
+                ?? throw new JsonException("Expected a history array.");
+            if (items.Any(item => item?.Url is null))
+                throw new JsonException("A history entry is missing its URL.");
             return items;
         }
-        catch
+        catch (FileNotFoundException)
         {
-            // A corrupt or unreadable history file must never block startup.
             return [];
         }
     }

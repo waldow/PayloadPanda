@@ -89,7 +89,7 @@ public static partial class PostmanCollectionConverter
                 Key = key,
                 Value = Str(entry["value"]) ?? string.Empty,
                 IsEnabled = !Flag(entry["disabled"]),
-                IsSecret = Str(entry["type"]) == "secret" || LooksSecret(key)
+                IsSecret = Flag(entry["x-payloadpanda-secret"]) || Str(entry["type"]) == "secret" || LooksSecret(key)
             });
         }
         return variables;
@@ -151,6 +151,7 @@ public static partial class PostmanCollectionConverter
         if (node is not JsonObject source)
         {
             request.Url = Str(node) ?? string.Empty;
+            ReadAuth(inheritedAuth, request, label, warnings);
             return request;
         }
 
@@ -215,9 +216,29 @@ public static partial class PostmanCollectionConverter
             raw = segment.Replace(raw, value.Replace("$", "$$"));
         }
 
+        // Keep dynamic Params rows as rows so a value such as "R&D" is encoded after
+        // substitution. Honor a raw URL edited by another client if it no longer matches.
+        var grid = queryEntries.Where(q => Flag(q["x-payloadpanda-param"]) && !Flag(q["disabled"]))
+            .Select(q => new QueryParamData { Key = Str(q["key"]) ?? string.Empty, Value = Str(q["value"]) ?? string.Empty })
+            .ToList();
+        if (grid.Count > 0)
+        {
+            var tail = string.Join('&', grid.Select(p =>
+                $"{VariableResolver.EncodeQueryTemplate(p.Key)}={VariableResolver.EncodeQueryTemplate(p.Value)}"));
+            var hash = raw.IndexOf('#');
+            var beforeFragment = hash < 0 ? raw : raw[..hash];
+            var separator = beforeFragment.Length - tail.Length - 1;
+            var queryStart = beforeFragment.IndexOf('?');
+            if (queryStart >= 0 && separator >= queryStart && (beforeFragment[separator] is '?' or '&') &&
+                beforeFragment.EndsWith(tail, StringComparison.Ordinal))
+            {
+                raw = raw.Remove(separator, tail.Length + 1);
+                request.QueryParams.AddRange(grid);
+            }
+        }
         request.Url = raw;
 
-        // Enabled query parameters are already in the URL; only switched-off ones need a row.
+        // Other enabled query parameters are already in the URL; only switched-off ones need a row.
         foreach (var query in queryEntries.Where(q => Flag(q["disabled"])))
         {
             var key = Str(query["key"]);
@@ -445,6 +466,8 @@ public static partial class PostmanCollectionConverter
         foreach (var variable in collection.Variables.Where(v => !string.IsNullOrWhiteSpace(v.Key)))
         {
             var entry = new JsonObject { ["key"] = variable.Key, ["value"] = variable.Value, ["type"] = "string" };
+            if (variable.IsSecret)
+                entry["x-payloadpanda-secret"] = true;
             if (!variable.IsEnabled)
                 entry["disabled"] = true;
             variables.Add(entry);
@@ -505,9 +528,9 @@ public static partial class PostmanCollectionConverter
         return result;
     }
 
-    // The URL keeps its placeholders, so nothing here is percent-encoded: enabled Params
-    // rows are appended as typed (replacing same-named parameters in the URL, as when
-    // sending). A plain string unless there are switched-off rows, which need the object form.
+    // Encode literal grid data while preserving placeholders and existing URL escapes.
+    // Enabled Params rows replace same-named parameters in the URL (as when
+    // sending). Structured URLs also carry disabled rows and dynamic grid parameters.
     private static JsonNode WriteUrl(RequestModel request)
     {
         var url = request.Url.Trim();
@@ -526,14 +549,16 @@ public static partial class PostmanCollectionConverter
         var gridKeys = enabled.Select(p => p.Key.Trim()).ToHashSet(StringComparer.Ordinal);
         var pairs = (queryIndex >= 0 ? url[(queryIndex + 1)..] : string.Empty)
             .Split('&', StringSplitOptions.RemoveEmptyEntries)
+            .Where(segment => !gridKeys.Contains(RequestComposer.DecodeQueryKey(segment)))
             .Select(SplitPair)
-            .Where(p => !gridKeys.Contains(p.Key))
-            .Concat(enabled.Select(p => (Key: p.Key.Trim(), Value: (string?)p.Value)))
+            .Concat(enabled.Select(p => (Key: VariableResolver.EncodeQueryTemplate(p.Key.Trim()),
+                Value: (string?)VariableResolver.EncodeQueryTemplate(p.Value))))
             .ToList();
 
         var query = string.Join('&', pairs.Select(p => p.Value is null ? p.Key : $"{p.Key}={p.Value}"));
         var raw = basePart + (query.Length > 0 ? "?" + query : string.Empty) + fragment;
-        if (disabled.Count == 0)
+        var hasTemplates = enabled.Any(p => VariableResolver.HasPlaceholders(p.Key) || VariableResolver.HasPlaceholders(p.Value));
+        if (disabled.Count == 0 && !hasTemplates)
             return JsonValue.Create(raw);
 
         var result = new JsonObject { ["raw"] = raw };
@@ -561,8 +586,13 @@ public static partial class PostmanCollectionConverter
             result["path"] = new JsonArray(path.Split('/').Select(part => (JsonNode?)JsonValue.Create(part)).ToArray());
 
         var queryArray = new JsonArray();
-        foreach (var (key, value) in pairs)
+        foreach (var (key, value) in pairs.Take(hasTemplates ? pairs.Count - enabled.Count : pairs.Count))
             queryArray.Add(new JsonObject { ["key"] = key, ["value"] = value });
+        if (hasTemplates)
+        {
+            foreach (var param in enabled)
+                queryArray.Add(new JsonObject { ["key"] = param.Key.Trim(), ["value"] = param.Value, ["x-payloadpanda-param"] = true });
+        }
         foreach (var param in disabled)
             queryArray.Add(new JsonObject { ["key"] = param.Key.Trim(), ["value"] = param.Value, ["disabled"] = true });
         result["query"] = queryArray;

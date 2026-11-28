@@ -5,6 +5,32 @@ namespace PayloadPanda.Tests;
 
 public class CorsAnalyzerTests
 {
+    [Theory]
+    [InlineData("Accept", "text/html", "")]
+    [InlineData("Accept", "application/json; profile=\"v2\"", "accept")]
+    [InlineData("Accept-Language", "en-US, fr;q=0.7", "")]
+    [InlineData("Content-Language", "en_US", "content-language")]
+    [InlineData("Content-Type", "text/plain; charset=utf-8", "")]
+    [InlineData("Content-Type", "text/plain; charset=\"utf-8\"", "content-type")]
+    [InlineData("Range", "bytes=0-", "")]
+    [InlineData("Range", "bytes=01-01", "")]
+    [InlineData("Range", "bytes=-500", "range")]
+    [InlineData("Range", "bytes=2-1", "range")]
+    [InlineData("Range", "bytes=0-1,2-3", "range")]
+    [InlineData("Range", "bytes=0 - 1", "range")]
+    [InlineData("Range", "bytes=0-1\0", "range")]
+    public void Requested_headers_use_fetch_value_rules(string name, string value, string expected) =>
+        Assert.Equal(expected, CorsAnalyzer.RequestedHeaderNames([new(name, value)]));
+
+    [Fact]
+    public void Safelisted_values_have_individual_and_aggregate_size_limits()
+    {
+        var safe = new KeyValuePair<string, string>("Accept", new string('a', 128));
+        Assert.Empty(CorsAnalyzer.RequestedHeaderNames(Enumerable.Repeat(safe, 8)));
+        Assert.Equal("accept", CorsAnalyzer.RequestedHeaderNames(Enumerable.Repeat(safe, 9)));
+        Assert.Equal("accept", CorsAnalyzer.RequestedHeaderNames([new("Accept", new string('a', 129))]));
+    }
+
     private const string Origin = "https://app.example.com";
 
     private static ResponseModel Response(params (string Key, string Value)[] headers) => new()

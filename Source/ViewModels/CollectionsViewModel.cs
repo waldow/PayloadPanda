@@ -107,15 +107,9 @@ public partial class CollectionsViewModel : ObservableObject
 
     public async Task LoadFromDiskAsync()
     {
-        try
-        {
-            foreach (var collection in await _service.LoadAllAsync())
-                Roots.Add(CollectionNodeViewModel.Build(collection));
-        }
-        finally
-        {
-            IsLoaded = true;
-        }
+        foreach (var collection in await _service.LoadAllAsync())
+            Roots.Add(CollectionNodeViewModel.Build(collection));
+        IsLoaded = true;
     }
 
     // ==================== Operations ====================
@@ -156,6 +150,7 @@ public partial class CollectionsViewModel : ObservableObject
     /// <summary>Adds the tab's request to a collection or folder and links the tab to the new item.</summary>
     public async Task<bool> AddRequestFromTabAsync(CollectionNodeViewModel parent, RequestWorkspaceViewModel tab)
     {
+        var savedRevision = tab.EditRevision;
         var item = new CollectionItem { Name = tab.Title, Request = tab.BuildRequestModel() };
         parent.ChildItems.Add(item);
         if (!await TrySaveAsync(parent.Collection))
@@ -164,7 +159,7 @@ public partial class CollectionsViewModel : ObservableObject
             return false;
         }
 
-        tab.LinkToCollectionItem(parent.Collection, item);
+        tab.LinkToCollectionItem(parent.Collection, item, savedRevision);
         tab.StatusText = $"Saved \"{item.Name}\" in {parent.Collection.Name}";
         Rebuild(parent.Collection, expand: [parent.NodeId]);
         return true;
@@ -189,6 +184,7 @@ public partial class CollectionsViewModel : ObservableObject
         if (collection?.FindItem(itemId) is not { IsFolder: false } item)
             return false;
 
+        var savedRevision = tab.EditRevision;
         var previous = item.Request;
         item.Request = tab.BuildRequestModel();
         if (!await TrySaveAsync(collection))
@@ -199,7 +195,7 @@ public partial class CollectionsViewModel : ObservableObject
             return true;
         }
 
-        tab.IsDirty = false;
+        tab.IsDirty = tab.EditRevision != savedRevision;
         tab.StatusText = $"Saved \"{item.Name}\" in {collection.Name}";
         Rebuild(collection);
         return true;

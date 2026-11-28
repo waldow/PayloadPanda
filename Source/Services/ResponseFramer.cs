@@ -8,18 +8,20 @@ namespace PayloadPanda.Services;
 /// Tells the raw-socket read loop when an HTTP/1.1 response has fully arrived, so it
 /// doesn't depend on the server closing the connection: after the head for responses
 /// that never carry a body, at <c>Content-Length</c> bytes, or at the final chunk and its
-/// trailers. Anything else (no length, an unparsable chunk) runs until the connection closes.
+/// trailers. Only an unframed response body can end successfully on connection close.
 /// Fed the whole buffer after every read; it remembers how far it has looked.
 /// </summary>
 internal sealed class ResponseFramer(bool headRequest)
 {
-    private enum State { Head, Length, Chunked, UntilClose, Complete }
+    private enum State { Head, Length, Chunked, UntilClose, InvalidChunk, Complete }
 
     private State _state = State.Head;
     private int _headStart;
     private int _scanFrom;
     private long _bodyEnd;
     private int _chunkPos;
+
+    public bool AcceptsEndOfStream => _state is State.Complete or State.UntilClose;
 
     public bool IsComplete(byte[] data, int length)
     {
@@ -78,7 +80,7 @@ internal sealed class ResponseFramer(bool headRequest)
                          NumberStyles.None, CultureInfo.InvariantCulture, out var contentLength))
             {
                 _state = State.Length;
-                _bodyEnd = bodyStart + contentLength;
+                _bodyEnd = Math.Min(contentLength, long.MaxValue - bodyStart) + bodyStart;
             }
             else
             {
@@ -102,7 +104,7 @@ internal sealed class ResponseFramer(bool headRequest)
 
             if (!int.TryParse(sizeToken, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var size) || size < 0)
             {
-                _state = State.UntilClose; // not valid chunking: take whatever the server sends
+                _state = State.InvalidChunk;
                 return;
             }
 
@@ -127,6 +129,11 @@ internal sealed class ResponseFramer(bool headRequest)
             var next = (long)lineEnd + 2 + size + 2; // the chunk data and its trailing CRLF
             if (next > length)
                 return;
+            if (data[(int)next - 2] != '\r' || data[(int)next - 1] != '\n')
+            {
+                _state = State.InvalidChunk;
+                return;
+            }
             _chunkPos = (int)next;
         }
     }

@@ -27,6 +27,8 @@ public class FormUrlEncodingTests
 
     [Theory]
     [InlineData("name=Ada+Lovelace&tag=a&tag=b", true)]
+    [InlineData("+key+=value", false)]
+    [InlineData("=value", false)]
     [InlineData("a=hello%20world", false)]  // would come back as hello+world
     [InlineData("name=John Doe", false)]     // a literal space
     [InlineData("a=1\n", false)]             // a trailing newline

@@ -17,6 +17,19 @@ public static partial class VariableResolver
     [GeneratedRegex(@"\{\{\s*([^{}]+?)\s*\}\}")]
     private static partial Regex Placeholder();
 
+    internal static string EncodeQueryTemplate(string text)
+    {
+        var encoded = new System.Text.StringBuilder();
+        int start = 0;
+        foreach (Match match in Placeholder().Matches(text))
+        {
+            encoded.Append(Uri.EscapeDataString(text[start..match.Index]));
+            encoded.Append(match.Value);
+            start = match.Index + match.Length;
+        }
+        return encoded.Append(Uri.EscapeDataString(text[start..])).ToString();
+    }
+
     public static bool HasPlaceholders(string? text) =>
         !string.IsNullOrEmpty(text) && text.Contains("{{", StringComparison.Ordinal) && Placeholder().IsMatch(text);
 

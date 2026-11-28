@@ -24,8 +24,7 @@ public partial class EnvironmentRow(EnvironmentModel model, bool isGlobals) : Ob
 }
 
 /// <summary>
-/// Edits the globals and the environments. Works on the copies it is given; the caller
-/// applies <see cref="Globals"/> and <see cref="Environments"/> when the dialog returns true.
+/// Edits working copies. Save commits the batch before closing the dialog.
 /// </summary>
 public partial class EnvironmentsWindow : Window
 {
@@ -34,16 +33,23 @@ public partial class EnvironmentsWindow : Window
     private EnvironmentRow? _current;
     private bool _loadingRow;
 
-    public EnvironmentsWindow(EnvironmentModel globals, IReadOnlyList<EnvironmentModel> environments, Guid? activeId)
+    private readonly EnvironmentsViewModel _environments;
+    private readonly EnvironmentModel _originalGlobals;
+    private readonly Dictionary<Guid, EnvironmentModel> _originals;
+
+    public EnvironmentsWindow(EnvironmentsViewModel environments)
     {
         InitializeComponent();
-        _activeId = activeId;
+        _environments = environments;
+        _activeId = environments.Active?.Id;
+        _originalGlobals = environments.Globals.Clone();
+        _originals = environments.Items.ToDictionary(e => e.Id, e => e.Clone());
 
-        _rows.Add(new EnvironmentRow(globals, isGlobals: true) { Name = "Globals", Note = "Always on" });
-        foreach (var environment in environments)
-            _rows.Add(NewRow(environment));
+        _rows.Add(new EnvironmentRow(environments.Globals.Clone(), isGlobals: true) { Name = "Globals", Note = "Always on" });
+        foreach (var environment in environments.Items)
+            _rows.Add(NewRow(environment.Clone()));
         SetsList.ItemsSource = _rows;
-        SetsList.SelectedItem = _rows.FirstOrDefault(r => !r.IsGlobals && r.Model.Id == activeId)
+        SetsList.SelectedItem = _rows.FirstOrDefault(r => !r.IsGlobals && r.Model.Id == _activeId)
                                 ?? _rows.FirstOrDefault(r => !r.IsGlobals)
                                 ?? _rows[0];
     }
@@ -216,11 +222,22 @@ public partial class EnvironmentsWindow : Window
 
     // ---- footer ----
 
-    private void Save_Click(object sender, RoutedEventArgs e)
+    private async void Save_Click(object sender, RoutedEventArgs e)
     {
         CommitCurrent();
-        DialogResult = true;
-        Close();
+        IsEnabled = false;
+        var saved = await _environments.ApplyEditsAsync(Globals, Environments, _originalGlobals, _originals);
+        IsEnabled = true;
+        if (saved)
+            DialogResult = true;
+        else
+            MessageBox.Show(this, _environments.LastError, "Environments", MessageBoxButton.OK, MessageBoxImage.Warning);
+    }
+
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (!IsEnabled) e.Cancel = true;
     }
 
     private void Cancel_Click(object sender, RoutedEventArgs e)

@@ -2,8 +2,10 @@ namespace PayloadPanda.Models;
 
 public class HistoryItem
 {
+    [System.Text.Json.Serialization.JsonRequired]
     public DateTime Timestamp { get; set; } = DateTime.Now;
     public HttpMethodType Method { get; set; }
+    [System.Text.Json.Serialization.JsonRequired]
     public string Url { get; set; } = string.Empty;
     public int StatusCode { get; set; }
     public TimeSpan Duration { get; set; }

@@ -21,6 +21,14 @@ public class ScriptRunnerTests
         ScriptRunner.Run(context ?? TestContext(), [script]);
 
     [Fact]
+    public void A_chained_property_assertion_checks_the_property_value()
+    {
+        var result = Run("pm.expect({ item: { id: 1 } }).to.have.property('item').that.has.property('id').that.equals(1);");
+        Assert.True(result.Succeeded, result.Error);
+        Assert.False(Run("pm.expect({ id: 1 }).to.have.property('id').that.equals(2);").Succeeded);
+    }
+
+    [Fact]
     public void A_test_script_stores_a_token_from_the_json_response()
     {
         var result = Run(

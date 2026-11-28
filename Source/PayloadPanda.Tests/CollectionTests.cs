@@ -277,7 +277,7 @@ public class PostmanCollectionConverterTests
 
         var items = JsonNode.Parse(PostmanCollectionConverter.Export(collection))!["item"]!.AsArray();
 
-        Assert.Equal("{{baseUrl}}/merchants?x=1&orgId={{orgId}}#top", items[0]!["request"]!["url"]!.GetValue<string>());
+        Assert.Equal("{{baseUrl}}/merchants?x=1&orgId={{orgId}}#top", items[0]!["request"]!["url"]!["raw"]!.GetValue<string>());
 
         var url = items[1]!["request"]!["url"]!;
         Assert.Equal("https://api.example.com:8443/v1/items?a=b", url["raw"]!.GetValue<string>());
@@ -289,6 +289,50 @@ public class PostmanCollectionConverterTests
         Assert.Equal("json", items[1]!["request"]!["body"]!["options"]!["raw"]!["language"]!.GetValue<string>());
         Assert.Equal("bearer", items[1]!["request"]!["auth"]!["type"]!.GetValue<string>());
         Assert.False(items[1]!["protocolProfileBehavior"]!["followRedirects"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public void Export_preserves_query_data_and_explicit_secret_metadata()
+    {
+        var request = new RequestModel
+        {
+            Url = "https://example.test/search?x%20y=old&keep=one%26two#results",
+            QueryParams = [new() { Key = "x y", Value = "R&D+#" }, new() { Key = "x y", Value = "100%" }]
+        };
+        var collection = new CollectionModel
+        {
+            Items = [new() { Name = "Search", Request = request }],
+            Variables = [new() { Key = "custom", Value = "sample", IsSecret = true }]
+        };
+        var imported = PostmanCollectionConverter.Import(PostmanCollectionConverter.Export(collection)).Collection;
+        Assert.Equal(RequestComposer.BuildUri(request).AbsoluteUri, RequestComposer.BuildUri(imported.Items.Single().Request!).AbsoluteUri);
+        Assert.True(imported.Variables.Single().IsSecret);
+    }
+
+    [Fact]
+    public void Exported_grid_placeholders_encode_resolved_values_on_send_after_import()
+    {
+        var request = new RequestModel
+        {
+            Url = "https://example.test/find?keep=a%2Bb#top",
+            QueryParams = [new() { Key = "name", Value = "{{term}}" }, new() { Key = "name", Value = "second" }]
+        };
+        var exported = PostmanCollectionConverter.Export(new() { Items = [new() { Name = "Search", Request = request }] });
+        var imported = PostmanCollectionConverter.Import(exported).Collection.Items.Single().Request!;
+        var (resolved, _) = VariableResolver.ResolveRequest(imported, new Dictionary<string, string> { ["term"] = "R&D+#" });
+        Assert.Equal("https://example.test/find?keep=a%2Bb&name=R%26D%2B%23&name=second#top", RequestComposer.BuildUri(resolved).AbsoluteUri);
+    }
+
+    [Fact]
+    public void Url_only_requests_inherit_folder_auth()
+    {
+        var json = """
+            {"item":[{"name":"Folder","auth":{"type":"bearer","bearer":[{"key":"token","value":"{{value}}"}]},
+            "item":[{"name":"Status","request":"https://example.test/status"}]}]}
+            """;
+        var request = PostmanCollectionConverter.Import(json).Collection.Items.Single().Items.Single().Request!;
+        Assert.Equal(AuthMode.Bearer, request.AuthMode);
+        Assert.Equal("{{value}}", request.AuthToken);
     }
 
     [Theory]

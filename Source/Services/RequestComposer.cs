@@ -315,7 +315,7 @@ public static class RequestComposer
     private static bool Contains(List<KeyValuePair<string, string>> headers, string name) =>
         headers.Any(h => h.Key.Equals(name, StringComparison.OrdinalIgnoreCase));
 
-    private static string DecodeQueryKey(string segment)
+    internal static string DecodeQueryKey(string segment)
     {
         var equalsIndex = segment.IndexOf('=');
         var key = equalsIndex >= 0 ? segment[..equalsIndex] : segment;

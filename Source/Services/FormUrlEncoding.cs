@@ -58,7 +58,7 @@ public static class FormUrlEncoding
     public static bool TryParseLossless(string body, out List<KeyValuePair<string, string>> pairs)
     {
         pairs = Parse(body);
-        if (Serialize(pairs) == body)
+        if (pairs.All(p => p.Key.Length > 0 && p.Key.Trim() == p.Key) && Serialize(pairs) == body)
             return true;
 
         pairs = [];

@@ -34,7 +34,7 @@ Postman-lite, built natively in WPF on .NET 10 — no Electron, no account, no c
 - **Sensible defaults** — `User-Agent: PayloadPanda/1.0` and `Accept: */*` unless you set your own.
 - **Auth modes**: None, Bearer token, Basic (username/password, base64-encoded), API Key (configurable header name, defaults to `X-API-Key`).
 - **JSON-aware editor** powered by AvalonEdit: syntax highlighting, line numbers, configurable font size, optional word wrap.
-- **Per-request timeout** and **follow-redirects** toggle.
+- **Per-request timeout** and **follow-redirects** toggle. HTTP redirects across origins drop cookies, API keys and other recognized credential headers.
 - **Optional SSL certificate bypass** for self-signed dev environments (off by default).
 
 ### Response viewing
@@ -102,7 +102,7 @@ Built for the curious and the stuck:
 
 ### Import / export
 - **Import / export request as JSON** via standard file dialogs — share requests via git, Slack, or wherever.
-- **Copy as cURL** — turns the current request exactly as it would be sent (verb, URL with params, headers, auth, body, and CORS Origin when enabled) into a ready-to-paste `curl` command. Form-data becomes `--form-string` / `-F name=@file;type=…`, binary bodies `--data-binary @file`, and URL-encoded forms `--data-raw` with the exact encoded body. Pick the shell in Settings: **Bash**, **PowerShell 7.3+**, **Windows PowerShell 5.1** or **cmd.exe** — each gets its own quoting, so quotes, `&`, `%`, `$` and backslashes survive the trip. cmd.exe can't carry line breaks, so multi-line JSON bodies are minified (other multi-line bodies get spaces, with a note in the status bar).
+- **Copy as cURL** — turns the current request exactly as it would be sent (verb, URL with params, headers, auth, body, and CORS Origin when enabled) into a ready-to-paste `curl` command. Form-data becomes `--form-string` / `-F name=@file;type=…`, binary bodies `--data-binary @file`, and URL-encoded forms `--data-raw` with the exact encoded body. Pick the shell in Settings: **Bash**, **PowerShell 7.3+**, **Windows PowerShell 5.1** or **cmd.exe** — each gets its own quoting, so quotes, `&`, `%`, `$` and backslashes survive the trip. cmd.exe can't carry line breaks, so multi-line JSON bodies are minified (other multi-line bodies get spaces, with a note in the status bar). For a custom credential header, export omits automatic redirects and explains why in the status bar.
 - **AI Import** — paste a curl command, OpenAPI/Swagger snippet, code sample, or plain-English description, and let an LLM extract a structured request (method, URL, headers, query params, body, auth). Preview the parsed JSON before applying. Uses any OpenAI-compatible Chat Completions endpoint (note that the pasted text is sent to it), with configurable model (defaults include `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.2-astra`).
 
 ### UI / UX
@@ -150,8 +150,8 @@ The test project compiles the app's `Models/` and `Services/` directly and targe
 Or open `Source\PayloadPanda.sln` in Visual Studio and press F5.
 
 ### First-run config
-- (Optional) **AI Import**: open Settings and paste your OpenAI API key (or point `AI Endpoint` at any OpenAI-compatible URL — Azure OpenAI, local LLM gateways, etc.). The `OPENAI_API_KEY` environment variable is used as a fallback, but only for the default OpenAI endpoint.
-- **History file path**: defaults to `%AppData%\PayloadPanda\history.json`. Override in Settings to keep history elsewhere, e.g. a synced folder. Pointing at an existing file adopts its history (it is never overwritten), and several app instances can share one file — entries are merged on every save. Encrypted credentials inside history entries only decrypt for the Windows user who saved them; on another machine those fields come back empty.
+- (Optional) **AI Import**: open Settings and paste your OpenAI API key (or point `AI Endpoint` at any OpenAI-compatible URL — Azure OpenAI, local LLM gateways, etc.). The `OPENAI_API_KEY` environment variable is used as a fallback only for HTTPS requests to `api.openai.com` on the default port.
+- **History file path**: defaults to `%AppData%\PayloadPanda\history.json`. Override in Settings to keep history elsewhere, e.g. a synced folder. Selecting an existing history file loads its entries. Invalid or unreadable files are preserved. When several app instances write to the same file, an adjacent `.lock` file coordinates their updates on the shared filesystem. Encrypted credentials inside history entries only decrypt for the Windows user who saved them; on another machine those fields come back empty.
 
 ## Project layout
 

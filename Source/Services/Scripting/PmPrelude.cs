@@ -146,8 +146,9 @@ internal static class PmPrelude
           P.string = function (x) { return this._assert(typeof this._v === 'string' && this._v.indexOf(x) >= 0, 'to contain ' + show(x)); };
           P.property = function (name, value) {
             var v = this._v, has = v !== null && v !== undefined && (name in Object(v));
-            if (arguments.length > 1) return this._assert(has && deepEqual(v[name], value), 'to have property ' + show(name) + ' of ' + show(value));
-            return this._assert(has, 'to have property ' + show(name));
+            if (arguments.length > 1) this._assert(has && deepEqual(v[name], value), 'to have property ' + show(name) + ' of ' + show(value));
+            else this._assert(has, 'to have property ' + show(name));
+            return new Assertion(has ? v[name] : undefined, this._msg);
           };
           P.keys = function () {
             var names = arguments.length === 1 && Array.isArray(arguments[0]) ? arguments[0] : Array.prototype.slice.call(arguments), v = this._v;
