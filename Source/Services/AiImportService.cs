@@ -27,7 +27,7 @@ public class AiImportService
         _timeout = TimeSpan.FromSeconds(timeoutSeconds > 0 ? timeoutSeconds : 60);
     }
 
-    public string[] AvailableModels { get; } = ["gpt-5-nano", "gpt-5-mini", "gpt-5", "gpt-5.2", "gpt-5.4-nano", "gpt-5.4-mini"];
+    public string[] AvailableModels { get; } = ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"];
 
     private static readonly JsonSerializerOptions s_requestJsonOptions = new()
     {

@@ -104,7 +104,7 @@ public partial class SettingsWindow : Window
         _settings.AiEndpoint = string.IsNullOrWhiteSpace(AiEndpointBox.Text)
             ? AiImportService.DefaultEndpoint
             : AiEndpointBox.Text.Trim();
-        _settings.AiDefaultModel = AiModelBox.SelectedItem as string ?? "gpt-5-nano";
+        _settings.AiDefaultModel = AiModelBox.SelectedItem as string ?? "gpt-6-luna";
         _settings.AiTimeoutSeconds = aiTimeout;
 
         return true;

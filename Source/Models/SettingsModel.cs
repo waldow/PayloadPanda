@@ -27,7 +27,7 @@ public class SettingsModel
     // AI Import
     public string? OpenAiApiKey { get; set; }
     public string AiEndpoint { get; set; } = "https://api.openai.com/v1/chat/completions";
-    public string AiDefaultModel { get; set; } = "gpt-5-nano";
+    public string AiDefaultModel { get; set; } = "gpt-6-luna";
     public int AiTimeoutSeconds { get; set; } = 60;
 
     // A hand-edited settings.json can hold values the Settings window would reject (font

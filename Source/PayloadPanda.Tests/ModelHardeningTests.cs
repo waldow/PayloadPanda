@@ -73,7 +73,7 @@ public class ModelHardeningTests
         Assert.Equal(300, settings.DefaultTimeoutSeconds);
         Assert.Equal(1, settings.AiTimeoutSeconds);
         Assert.Equal(AiImportService.DefaultEndpoint, settings.AiEndpoint);
-        Assert.Equal("gpt-5-nano", settings.AiDefaultModel);
+        Assert.Equal("gpt-6-luna", settings.AiDefaultModel);
         Assert.Equal(CurlExportStyle.Bash, settings.CurlExportStyle);
     }
 
