@@ -558,7 +558,7 @@
                 <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="12">
                     <StackPanel MaxWidth="560">
                         <Label Content="Timeout (seconds)"/>
-                        <TextBox Text="{Binding RequestTimeoutSeconds, UpdateSourceTrigger=PropertyChanged}"
+                        <TextBox Text="{Binding RequestTimeoutText, UpdateSourceTrigger=PropertyChanged}"
                                  Width="100"
                                  HorizontalAlignment="Left"
                                  Margin="0,0,0,12"/>

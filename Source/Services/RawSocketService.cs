@@ -127,7 +127,7 @@ public class RawSocketService
             totalSw.Stop();
             diag.Timings.TotalMs = totalSw.Elapsed.TotalMilliseconds;
 
-            var response = ParseResponse(rawBytes, diag);
+            var response = ParseResponse(rawBytes, diag, composed.Method == HttpMethodType.HEAD);
             response.Duration = totalSw.Elapsed;
             response.Diagnostics = diag;
             response.IsTruncated = truncated;
@@ -288,7 +288,7 @@ public class RawSocketService
         return (ms.ToArray(), firstByteMs, false);
     }
 
-    internal static ResponseModel ParseResponse(byte[] raw, ConnectionDiagnostics diag)
+    internal static ResponseModel ParseResponse(byte[] raw, ConnectionDiagnostics diag, bool headRequest = false)
     {
         var response = new ResponseModel();
         var heads = new StringBuilder();
@@ -314,10 +314,10 @@ public class RawSocketService
         }
 
         diag.RawResponseHead = heads.ToString();
-        var bodyBytes = raw[offset..];
-
-        var transferEncoding = ResponseModel.FindHeader(headers, "Transfer-Encoding");
-        if (transferEncoding?.Contains("chunked", StringComparison.OrdinalIgnoreCase) == true)
+        var expected = ResponseFramer.ExpectedBodyLength(headRequest, response.StatusCode, headers);
+        var length = (int)Math.Min(raw.Length - offset, expected ?? long.MaxValue);
+        var bodyBytes = raw.AsSpan(offset, length).ToArray();
+        if (expected is null && ResponseFramer.IsChunked(headers))
             bodyBytes = DecodeChunked(bodyBytes);
 
         response.Headers = headers;

@@ -14,6 +14,40 @@ public partial class MainWindow : Window
         StateChanged += MainWindow_StateChanged;
     }
 
+    private bool _closing;
+    private bool _readyToClose;
+
+    protected override async void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (e.Cancel || _readyToClose) return;
+
+        e.Cancel = true;
+        if (_closing) return;
+        _closing = true;
+        IsEnabled = false;
+        await Task.Yield(); // return from the initial Closing event before calling Close again
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await App.MainViewModel.FlushForCloseAsync(timeout.Token);
+            _readyToClose = true;
+        }
+        catch (Exception ex)
+        {
+            Services.ErrorLog.Write("Finish saving before close", ex);
+            _readyToClose = MessageBox.Show(this,
+                "Some changes may still be unsaved. Close anyway?", "PayloadPanda",
+                MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+        }
+        finally
+        {
+            _closing = false;
+            IsEnabled = true;
+        }
+        if (_readyToClose) Close();
+    }
+
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);

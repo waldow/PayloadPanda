@@ -9,7 +9,7 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <ApplicationIcon>images\app.ico</ApplicationIcon>
     <!-- The test project lives in a subfolder; keep its sources out of the app's globs. -->
-    <DefaultItemExcludes>$(DefaultItemExcludes);PayloadPanda.Tests\**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);PayloadPanda.Tests\**;PayloadPanda.Windows.Tests\**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>

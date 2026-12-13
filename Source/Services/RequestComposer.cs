@@ -80,8 +80,14 @@ public static class RequestComposer
                 headers.Add(new("Accept", "*/*"));
         }
 
+        // Framing belongs to the transport. Check the final list, including auth overrides.
         foreach (var (key, value) in headers)
+        {
             Validate(key, value);
+            if (key.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase) ||
+                key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+                throw new FormatException($"Remove the {key} header. PayloadPanda sets request framing automatically.");
+        }
 
         return new ComposedRequest(
             Method: request.Method,
@@ -274,7 +280,9 @@ public static class RequestComposer
             .Where(segment => !gridKeys.Contains(DecodeQueryKey(segment)))
             .ToList();
         parts.AddRange(gridParams.Select(p =>
-            $"{Uri.EscapeDataString(p.Key.Trim())}={Uri.EscapeDataString(p.Value ?? string.Empty)}"));
+            p.KeyOnly && string.IsNullOrEmpty(p.Value)
+                ? Uri.EscapeDataString(p.Key.Trim())
+                : $"{Uri.EscapeDataString(p.Key.Trim())}={Uri.EscapeDataString(p.Value ?? string.Empty)}"));
 
         return new Uri($"{path}?{string.Join('&', parts)}{fragment}", UriKind.Absolute);
     }

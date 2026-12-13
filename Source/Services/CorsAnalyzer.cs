@@ -203,10 +203,10 @@ public static class CorsAnalyzer
         const string label = "Access-Control-Allow-Methods";
         var listed = SplitList(allowMethods);
 
-        if (listed.Contains(method, StringComparer.OrdinalIgnoreCase))
+        if (listed.Contains(method, StringComparer.Ordinal))
             return new CorsCheck { Label = label, Status = CorsCheckStatus.Pass, Detail = allowMethods! };
 
-        if (SafelistedMethods.Contains(method, StringComparer.OrdinalIgnoreCase))
+        if (SafelistedMethods.Contains(method, StringComparer.Ordinal))
         {
             return new CorsCheck
             {

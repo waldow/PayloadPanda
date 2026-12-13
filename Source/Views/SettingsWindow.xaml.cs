@@ -101,6 +101,8 @@ public partial class SettingsWindow : Window
         _settings.EditorWordWrap = WordWrapBox.IsChecked == true;
         _settings.CurlExportStyle = SelectedCurlStyle();
         _settings.OpenAiApiKey = string.IsNullOrWhiteSpace(ApiKeyBox.Password) ? null : ApiKeyBox.Password;
+        if (_settings.OpenAiApiKey is not null)
+            _settings.UnreadableApiKey = null;
         _settings.AiEndpoint = string.IsNullOrWhiteSpace(AiEndpointBox.Text)
             ? AiImportService.DefaultEndpoint
             : AiEndpointBox.Text.Trim();

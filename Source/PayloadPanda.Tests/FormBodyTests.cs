@@ -50,7 +50,7 @@ public class RequestModelFormTests
 
         Assert.Equal(BodyMode.FormUrlEncoded, request.BodyMode);
         Assert.Equal(["name=Ada Lovelace", "tag=a", "tag=b"], request.FormFields.Select(f => $"{f.Key}={f.Value}"));
-        Assert.Equal("name=Ada+Lovelace&tag=a&tag=b", request.BodyText);
+        Assert.Empty(request.BodyText);
         Assert.Equal("name=Ada+Lovelace&tag=a&tag=b", RequestComposer.Compose(Post(request), false).BodyText);
     }
 

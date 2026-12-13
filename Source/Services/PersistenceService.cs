@@ -44,25 +44,23 @@ public class PersistenceService
     public async Task SaveSettingsAsync(SettingsModel settings)
     {
         var forDisk = settings.Clone();
-        forDisk.OpenAiApiKey = SecretProtector.Protect(forDisk.OpenAiApiKey);
+        forDisk.OpenAiApiKey = SecretProtector.ForStorage(forDisk.OpenAiApiKey, forDisk.UnreadableApiKey);
         var json = JsonSerializer.Serialize(forDisk, JsonDefaults.Write);
         await AtomicFile.WriteAllTextAsync(SettingsFilePath, json);
     }
 
     public async Task<SettingsModel> LoadSettingsAsync()
     {
-        if (!File.Exists(SettingsFilePath))
-            return new SettingsModel();
-
         try
         {
             var json = await File.ReadAllTextAsync(SettingsFilePath);
-            var settings = JsonSerializer.Deserialize<SettingsModel>(json, JsonDefaults.Read) ?? new SettingsModel();
-            settings.OpenAiApiKey = SecretProtector.Unprotect(settings.OpenAiApiKey);
+            var settings = JsonSerializer.Deserialize<SettingsModel>(json, JsonDefaults.Read)
+                ?? throw new JsonException("Expected a settings object.");
+            settings.OpenAiApiKey = SecretProtector.ReadStored(settings.OpenAiApiKey, out settings.UnreadableApiKey);
             settings.Normalize();
             return settings;
         }
-        catch
+        catch (FileNotFoundException)
         {
             return new SettingsModel();
         }
@@ -89,7 +87,7 @@ public class PersistenceService
 
     // ==================== History ====================
 
-    /// <param name="history">The in-memory history, newest first.</param>
+    /// <param name="history">New entries, or the initial contents when switching to a new file.</param>
     /// <param name="maxItems">Cap applied after merging; 0 means unlimited.</param>
     /// <param name="mergeWithDisk">
     /// Keep entries another app instance (or another machine sharing the file) wrote in the
@@ -106,9 +104,12 @@ public class PersistenceService
             {
                 using var lease = await LockHistoryFileAsync(path).ConfigureAwait(false);
                 var onDisk = await ReadHistoryFileAsync(path).ConfigureAwait(false);
-                var toWrite = mergeWithDisk ? MergeHistory(history, onDisk, maxItems) : history;
+                var additions = history.Where(item => !string.Equals(item.PersistedPath, path, StringComparison.OrdinalIgnoreCase));
+                var toWrite = mergeWithDisk ? MergeHistory(additions, onDisk, maxItems) : history;
                 var json = JsonSerializer.Serialize(toWrite, JsonDefaults.Write);
                 await AtomicFile.WriteAllTextAsync(path, json).ConfigureAwait(false);
+                foreach (var item in history)
+                    item.PersistedPath = path;
             }).ConfigureAwait(false);
         }
         finally
@@ -135,7 +136,14 @@ public class PersistenceService
         }
     }
 
-    public Task<List<HistoryItem>> LoadHistoryAsync() => ReadHistoryFileAsync(EffectiveHistoryFilePath);
+    public async Task<List<HistoryItem>> LoadHistoryAsync()
+    {
+        var path = Path.GetFullPath(EffectiveHistoryFilePath);
+        var items = await ReadHistoryFileAsync(path).ConfigureAwait(false);
+        foreach (var item in items)
+            item.PersistedPath = path;
+        return items;
+    }
 
     // Union of both lists, newest first, trimmed to maxItems. Entries are matched on
     // their content (instant, method, URL, status) since history items carry no id.
@@ -188,11 +196,16 @@ public class PersistenceService
     /// </summary>
     public string SerializeHistorySnapshot(RequestModel request, out bool bodyOmitted)
     {
-        bodyOmitted = request.BodyText.Length > MaxHistoryBodyChars;
+        long total = request.BodyText.Length;
+        foreach (var field in request.FormFields)
+            total += (long)field.Key.Length + field.Value.Length + field.ContentType.Length;
+        bodyOmitted = total > MaxHistoryBodyChars;
         if (bodyOmitted)
         {
             request = request.Clone();
             request.BodyText = string.Empty;
+            request.UnreadableBody = null;
+            request.FormFields.Clear();
         }
         return SerializeRequest(request);
     }

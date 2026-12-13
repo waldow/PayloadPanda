@@ -31,6 +31,10 @@ public class RequestModel
     public string AuthPassword { get; set; } = string.Empty;
     public string ApiKeyHeader { get; set; } = string.Empty;
     public string ApiKeyValue { get; set; } = string.Empty;
+
+    // Internal fields never enter exports or the wire model. Preserve the original
+    // encrypted data if this Windows account cannot read it during a load/save cycle.
+    internal string? UnreadableToken, UnreadablePassword, UnreadableApiKey, UnreadableBody;
     public int TimeoutSeconds { get; set; } = 30;
     public bool FollowRedirects { get; set; } = true;
 
@@ -106,7 +110,6 @@ public class RequestModel
     // URL-encoded bodies used to be hand-typed text in BodyText. Turn that text into
     // form rows only when re-encoding the rows reproduces it exactly; otherwise keep it
     // as a raw body with the same Content-Type, so the bytes on the wire never change.
-    // BodyText itself is left as it was either way.
     private void MigrateLegacyUrlEncodedBody()
     {
         if (BodyMode != BodyMode.FormUrlEncoded || FormFields.Count > 0 || BodyText.Length == 0)
@@ -117,6 +120,7 @@ public class RequestModel
             FormFields = pairs
                 .Select(p => new FormFieldData { Key = p.Key, Value = p.Value })
                 .ToList();
+            BodyText = string.Empty; // No stale plaintext copy of migrated credentials.
             return;
         }
 
@@ -131,12 +135,8 @@ public class RequestModel
     public RequestModel Clone()
     {
         var clone = (RequestModel)MemberwiseClone();
-        clone.Headers = Headers
-            .Select(h => new HeaderItemData { Key = h.Key, Value = h.Value, IsEnabled = h.IsEnabled })
-            .ToList();
-        clone.QueryParams = QueryParams
-            .Select(p => new QueryParamData { Key = p.Key, Value = p.Value, IsEnabled = p.IsEnabled })
-            .ToList();
+        clone.Headers = Headers.Select(h => h.Clone()).ToList();
+        clone.QueryParams = QueryParams.Select(p => p.Clone()).ToList();
         clone.FormFields = FormFields.Select(f => f.Clone()).ToList();
         return clone;
     }
@@ -144,6 +144,8 @@ public class RequestModel
 
 public class HeaderItemData
 {
+    internal string? UnreadableValue;
+    public HeaderItemData Clone() => (HeaderItemData)MemberwiseClone();
     public string Key { get; set; } = string.Empty;
     public string Value { get; set; } = string.Empty;
     public bool IsEnabled { get; set; } = true;
@@ -151,6 +153,10 @@ public class HeaderItemData
 
 public class QueryParamData
 {
+    internal string? UnreadableValue;
+    public QueryParamData Clone() => (QueryParamData)MemberwiseClone();
+    public bool IsSecret { get; set; }
+    public bool KeyOnly { get; set; }
     public string Key { get; set; } = string.Empty;
     public string Value { get; set; } = string.Empty;
     public bool IsEnabled { get; set; } = true;
@@ -158,6 +164,7 @@ public class QueryParamData
 
 public class FormFieldData
 {
+    internal string? UnreadableValue;
     public string Key { get; set; } = string.Empty;
     public string Value { get; set; } = string.Empty;
     public bool IsEnabled { get; set; } = true;

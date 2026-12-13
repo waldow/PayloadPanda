@@ -62,7 +62,7 @@ public class ScriptRunnerTests
 
         Assert.True(result.Succeeded, result.Error);
         Assert.Equal(
-            [("phone matches", false), ("status is 200", true), ("name is a string", true), ("not yet", true)],
+            [("phone matches", false), ("status is 200", true), ("name is a string", true), ("not yet", false)],
             result.Tests.Select(t => (t.Name, t.Passed)));
         Assert.Equal("phone length=19: expected false to be true", result.Tests[0].Error);
         Assert.True(result.Tests[3].Skipped);

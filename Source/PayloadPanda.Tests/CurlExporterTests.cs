@@ -89,7 +89,7 @@ public class CurlExporterTests
     [Fact]
     public void Method_is_spelled_out_when_no_body_argument_implies_it()
     {
-        var emptyPost = Bash(new RequestModel { Method = HttpMethodType.POST, Url = "https://api.example.com/" });
+        var emptyPost = Bash(new RequestModel { Method = HttpMethodType.POST, Url = "https://api.example.com/", FollowRedirects = false });
         var put = Post("{}");
         put.Method = HttpMethodType.PUT;
 

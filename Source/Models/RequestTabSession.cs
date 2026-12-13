@@ -13,8 +13,10 @@ public class RequestTabDraft
     public Guid? SavedRequestId { get; set; }
     public Guid? CollectionId { get; set; }
     public Guid? CollectionItemId { get; set; }
+    public Guid? CollectionContextItemId { get; set; }
     public string ActiveRequestName { get; set; } = string.Empty;
     public RequestMode RequestMode { get; set; } = RequestMode.Http;
+    public string? InvalidTimeoutText { get; set; }
     public int SelectedRequestTabIndex { get; set; }
     public int SelectedResponseTabIndex { get; set; }
     public bool IsDirty { get; set; }

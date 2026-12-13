@@ -1,12 +1,15 @@
+using CommunityToolkit.Mvvm.ComponentModel;
+
 namespace PayloadPanda.Models;
 
-public class SavedRequest
+public partial class SavedRequest : ObservableObject
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public string Name { get; set; } = string.Empty;
     public DateTime CreatedAt { get; set; } = DateTime.Now;
     public DateTime ModifiedAt { get; set; } = DateTime.Now;
-    public RequestModel Request { get; set; } = new();
+    [ObservableProperty]
+    private RequestModel _request = new();
 
     /// <summary>
     /// Set on load when a stored secret couldn't be decrypted (the file was written by another

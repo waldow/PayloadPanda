@@ -26,6 +26,7 @@ public class SettingsModel
 
     // AI Import
     public string? OpenAiApiKey { get; set; }
+    internal string? UnreadableApiKey;
     public string AiEndpoint { get; set; } = "https://api.openai.com/v1/chat/completions";
     public string AiDefaultModel { get; set; } = "gpt-6-luna";
     public int AiTimeoutSeconds { get; set; } = 60;

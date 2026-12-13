@@ -27,6 +27,7 @@ public partial class EnvironmentsViewModel : ObservableObject
     private bool _rebuildingChoices;
     private readonly SemaphoreSlim _updateGate = new(1, 1);
     public bool IsLoaded { get; private set; }
+    public bool GlobalsUnavailable => _service.GlobalsUnavailable;
 
     public EnvironmentsViewModel(MainViewModel owner, EnvironmentService service)
     {
@@ -65,12 +66,22 @@ public partial class EnvironmentsViewModel : ObservableObject
 
     public async Task LoadFromDiskAsync()
     {
-        Globals = await _service.LoadGlobalsAsync();
+        Exception? globalsError = null;
+        try
+        {
+            Globals = await _service.LoadGlobalsAsync();
+        }
+        catch (Exception ex) when (_service.GlobalsUnavailable)
+        {
+            globalsError = ex;
+        }
         foreach (var environment in await _service.LoadAllAsync())
             Items.Add(environment);
         RebuildChoices(_owner.CurrentSettings.ActiveEnvironmentId);
         IsLoaded = true;
         ManageCommand.NotifyCanExecuteChanged();
+        if (globalsError is not null)
+            throw new System.IO.IOException($"Globals are unavailable and protected from writes. {globalsError.Message}", globalsError);
     }
 
     public void Activate(Guid? id) =>
@@ -132,7 +143,7 @@ public partial class EnvironmentsViewModel : ObservableObject
             }
             var kept = environments.Select(e => e.Id).ToHashSet();
             var removed = Items.Where(e => !kept.Contains(e.Id)).Select(e => e.Id).ToList();
-            await Task.Run(() => _service.SaveEdits(globals, environments, removed));
+            await _owner.TrackWrite(Task.Run(() => _service.SaveEdits(globals, environments, removed)));
             var activeId = SelectedChoice?.Id;
             globals.SecretsUnreadable = false;
             Globals = globals;
@@ -190,7 +201,7 @@ public partial class EnvironmentsViewModel : ObservableObject
         {
             // The live model keeps changing on the UI thread; write a snapshot off it.
             var snapshot = environment.Clone();
-            await Task.Run(() => isGlobals ? _service.SaveGlobalsAsync(snapshot) : _service.SaveAsync(snapshot));
+            await _owner.TrackWrite(Task.Run(() => isGlobals ? _service.SaveGlobalsAsync(snapshot) : _service.SaveAsync(snapshot)));
             environment.SecretsUnreadable = false;
             return true;
         }

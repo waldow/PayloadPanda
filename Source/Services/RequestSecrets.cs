@@ -26,22 +26,25 @@ public static class RequestSecrets
 
     /// <summary>Appended to a status line when <see cref="UnprotectInPlace"/> reported a failure.</summary>
     public const string UnreadableNote =
-        "stored secrets couldn't be decrypted (saved by another Windows user or PC), so they're empty - re-enter them before saving";
+        "stored secrets couldn't be decrypted (saved by another Windows user or PC), so they're empty - their encrypted values will be retained until replaced";
 
     public static RequestModel ProtectClone(RequestModel request)
     {
         var clone = request.Clone();
-        clone.AuthToken = SecretProtector.Protect(clone.AuthToken) ?? string.Empty;
-        clone.AuthPassword = SecretProtector.Protect(clone.AuthPassword) ?? string.Empty;
-        clone.ApiKeyValue = SecretProtector.Protect(clone.ApiKeyValue) ?? string.Empty;
+        clone.AuthToken = SecretProtector.ForStorage(clone.AuthToken, clone.UnreadableToken);
+        clone.AuthPassword = SecretProtector.ForStorage(clone.AuthPassword, clone.UnreadablePassword);
+        clone.ApiKeyValue = SecretProtector.ForStorage(clone.ApiKeyValue, clone.UnreadableApiKey);
 
-        foreach (var header in clone.Headers.Where(h => IsSensitiveHeaderName(h.Key)))
-            header.Value = SecretProtector.Protect(header.Value) ?? string.Empty;
-        foreach (var param in clone.QueryParams.Where(p => IsSensitiveParamName(p.Key)))
-            param.Value = SecretProtector.Protect(param.Value) ?? string.Empty;
-        // A form "password" field is as sensitive as a query parameter; file paths are never encrypted.
-        foreach (var field in clone.FormFields.Where(f => f.Kind == FormFieldKind.Text && IsSensitiveParamName(f.Key)))
-            field.Value = SecretProtector.Protect(field.Value) ?? string.Empty;
+        // Older releases kept the original encoded text after migrating it into rows.
+        // Protect hidden form drafts too, even if the visible fields have since changed.
+        if (clone.BodyMode is BodyMode.FormUrlEncoded or BodyMode.FormData || clone.UnreadableBody is not null)
+            clone.BodyText = SecretProtector.ForStorage(clone.BodyText, clone.UnreadableBody);
+        foreach (var header in clone.Headers)
+            header.Value = SecretProtector.ForStorage(header.Value, header.UnreadableValue, IsSensitiveHeaderName(header.Key));
+        foreach (var param in clone.QueryParams)
+            param.Value = SecretProtector.ForStorage(param.Value, param.UnreadableValue, param.IsSecret || IsSensitiveParamName(param.Key));
+        foreach (var field in clone.FormFields)
+            field.Value = SecretProtector.ForStorage(field.Value, field.UnreadableValue, IsSensitiveParamName(field.Key));
 
         return clone;
     }
@@ -49,21 +52,23 @@ public static class RequestSecrets
     /// <returns>False when a secret couldn't be decrypted (it is left empty).</returns>
     public static bool UnprotectInPlace(RequestModel request)
     {
-        var ok = true;
-        request.AuthToken = Unprotect(request.AuthToken, ref ok);
-        request.AuthPassword = Unprotect(request.AuthPassword, ref ok);
-        request.ApiKeyValue = Unprotect(request.ApiKeyValue, ref ok);
-
-        // Values without the DPAPI prefix pass through unchanged, so every row can be
-        // checked — including rows whose name heuristics changed since they were saved.
+        request.AuthToken = SecretProtector.ReadStored(request.AuthToken, out request.UnreadableToken);
+        request.AuthPassword = SecretProtector.ReadStored(request.AuthPassword, out request.UnreadablePassword);
+        request.ApiKeyValue = SecretProtector.ReadStored(request.ApiKeyValue, out request.UnreadableApiKey);
+        if (request.BodyMode is BodyMode.FormUrlEncoded or BodyMode.FormData)
+            request.BodyText = SecretProtector.ReadStored(request.BodyText, out request.UnreadableBody);
         foreach (var header in request.Headers)
-            header.Value = Unprotect(header.Value, ref ok);
+            header.Value = SecretProtector.ReadStored(header.Value, out header.UnreadableValue);
         foreach (var param in request.QueryParams)
-            param.Value = Unprotect(param.Value, ref ok);
+            param.Value = SecretProtector.ReadStored(param.Value, out param.UnreadableValue);
         foreach (var field in request.FormFields)
-            field.Value = Unprotect(field.Value, ref ok);
+            field.Value = SecretProtector.ReadStored(field.Value, out field.UnreadableValue);
 
-        return ok;
+        return request.UnreadableToken is null && request.UnreadablePassword is null &&
+               request.UnreadableApiKey is null && request.UnreadableBody is null &&
+               request.Headers.All(h => h.UnreadableValue is null) &&
+               request.QueryParams.All(p => p.UnreadableValue is null) &&
+               request.FormFields.All(f => f.UnreadableValue is null);
     }
 
     internal static bool IsCredentialHeader(string name, RequestModel request) =>
@@ -78,11 +83,4 @@ public static class RequestSecrets
 
     private static bool ContainsSensitiveFragment(string name) =>
         SensitiveNameFragments.Any(fragment => name.Contains(fragment, StringComparison.OrdinalIgnoreCase));
-
-    private static string Unprotect(string value, ref bool ok)
-    {
-        if (!SecretProtector.TryUnprotect(value, out var plaintext))
-            ok = false;
-        return plaintext ?? string.Empty;
-    }
 }

@@ -36,6 +36,9 @@ jobs:
     - name: Test
       run: dotnet test PayloadPanda.Tests/PayloadPanda.Tests.csproj --configuration ${{ matrix.configuration }} --no-build
 
+    - name: Test Windows application
+      run: dotnet test PayloadPanda.Windows.Tests/PayloadPanda.Windows.Tests.csproj --configuration ${{ matrix.configuration }} --no-build
+
     - name: Publish
       if: matrix.configuration == 'Release'
       run: dotnet publish PayloadPanda.csproj --configuration Release --output publish --no-restore

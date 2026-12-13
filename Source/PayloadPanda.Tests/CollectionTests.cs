@@ -201,7 +201,7 @@ public class PostmanCollectionConverterTests
         Assert.Equal(["", "/tmp/a.pdf", "/tmp/b.pdf"], requests[0].FormFields.Select(f => f.FilePath));
         Assert.Equal([FormFieldKind.Text, FormFieldKind.File, FormFieldKind.File], requests[0].FormFields.Select(f => f.Kind));
 
-        Assert.Equal("https://api.example.com:8443/v1/items?a=b", requests[1].Url);
+        Assert.Equal("https://api.example.com:8443/v1/items?a=b", RequestComposer.BuildUri(requests[1]).AbsoluteUri);
         Assert.Equal((AuthMode.Basic, "u", "p"), (requests[1].AuthMode, requests[1].AuthUsername, requests[1].AuthPassword));
         Assert.Equal(BodyMode.FormUrlEncoded, requests[1].BodyMode);
         Assert.Equal([true, false], requests[1].FormFields.Select(f => f.IsEnabled));

@@ -79,6 +79,9 @@ public partial class EnvironmentsWindow : Window
         HintText.Text = row.IsGlobals
             ? "Globals apply to every request. An environment or a collection with the same variable takes precedence."
             : "Applies to every request while it is selected in the title bar. Its values take precedence over a collection's and the globals'.";
+        Variables.IsEnabled = !(row.IsGlobals && _environments.GlobalsUnavailable);
+        if (!Variables.IsEnabled)
+            HintText.Text = "Globals could not be read. The file will be preserved when saving other environments.";
         Variables.Load(row.Model.Variables);
     }
 
@@ -178,7 +181,8 @@ public partial class EnvironmentsWindow : Window
                 return;
             }
 
-            // A globals file adds to the globals rather than becoming an environment.
+            if (_environments.GlobalsUnavailable)
+                throw new IOException("Restore globals.json and restart before importing globals.");
             CommitCurrent();
             EnvironmentsViewModel.MergeInto(Globals, imported);
             _current = null;

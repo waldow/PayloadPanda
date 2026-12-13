@@ -2,6 +2,9 @@ namespace PayloadPanda.Models;
 
 public class HistoryItem
 {
+    // A snapshot already read from this file is not an append. Another writer
+    // may have cleared it since this instance loaded its history.
+    internal string? PersistedPath;
     [System.Text.Json.Serialization.JsonRequired]
     public DateTime Timestamp { get; set; } = DateTime.Now;
     public HttpMethodType Method { get; set; }

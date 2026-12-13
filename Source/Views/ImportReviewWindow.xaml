@@ -1,0 +1,26 @@
+<Window x:Class="PayloadPanda.Views.ImportReviewWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Review imported content" Width="760" Height="530" MinWidth="650" MinHeight="360"
+        WindowStartupLocation="CenterOwner" Background="{DynamicResource BgDeep}"
+        Foreground="{DynamicResource TextPrimary}">
+    <Grid Margin="20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <TextBlock FontSize="17" FontWeight="SemiBold" Text="Review scripts and file paths"/>
+        <TextBlock Grid.Row="1" TextWrapping="Wrap" Margin="0,8,0,14"
+                   Text="On Send, scripts can read secret variables, change headers and save variable updates. File paths can upload local files, including files selected by variables. Only keep these if you trust the source."/>
+        <TextBox Grid.Row="2" x:Name="PreviewBox" IsReadOnly="True" FontFamily="{DynamicResource CodeFont}"
+                 VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" Padding="12"/>
+        <WrapPanel Grid.Row="3" Margin="0,16,0,0" HorizontalAlignment="Right">
+            <Button Content="Cancel" IsCancel="True" Style="{StaticResource GhostButton}"/>
+            <Button Content="Import without scripts or paths" Margin="8,0" Click="Strip_Click"
+                    Style="{StaticResource PrimaryButton}"/>
+            <Button Content="Trust and import" Click="Trust_Click" Style="{StaticResource OutlineButton}"/>
+        </WrapPanel>
+    </Grid>
+</Window>

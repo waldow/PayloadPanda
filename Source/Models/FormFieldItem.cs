@@ -22,6 +22,9 @@ public partial class FormFieldItem : ObservableObject
     [ObservableProperty]
     private string _value = string.Empty;
 
+    internal string? UnreadableValue;
+    partial void OnValueChanged(string value) => UnreadableValue = null;
+
     [ObservableProperty]
     private bool _isEnabled = true;
 
@@ -85,6 +88,7 @@ public partial class FormFieldItem : ObservableObject
     {
         Key = Key,
         Value = Value,
+        UnreadableValue = UnreadableValue,
         IsEnabled = IsEnabled,
         Kind = Kind,
         FilePath = FilePath,
@@ -95,6 +99,7 @@ public partial class FormFieldItem : ObservableObject
     {
         Key = data.Key,
         Value = data.Value,
+        UnreadableValue = data.UnreadableValue,
         IsEnabled = data.IsEnabled,
         Kind = data.Kind,
         FilePath = data.FilePath,

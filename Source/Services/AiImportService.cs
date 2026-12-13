@@ -255,6 +255,9 @@ public class AiImportService
         }
 
         // Convert headers
+        if (request.BodyMode == BodyMode.FormUrlEncoded && request.FormFields.Count > 0)
+            request.BodyText = string.Empty;
+
         if (dto.Headers is { Count: > 0 })
         {
             request.Headers = dto.Headers

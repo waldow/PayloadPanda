@@ -26,6 +26,7 @@ public partial class RequestWorkspaceViewModel : ObservableObject
     private readonly SavedRequestService _savedRequestService;
     private CancellationTokenSource? _cts;
     private bool _suppressChangeNotifications;
+    private string? _unreadableToken, _unreadablePassword, _unreadableApiKey, _unreadableBody;
     internal long EditRevision { get; private set; }
 
     public RequestWorkspaceViewModel(MainViewModel owner, HttpService httpService,
@@ -152,7 +153,14 @@ public partial class RequestWorkspaceViewModel : ObservableObject
     private string _apiKeyValue = string.Empty;
 
     [ObservableProperty]
-    private int _requestTimeoutSeconds = 30;
+    [NotifyPropertyChangedFor(nameof(RequestTimeoutSeconds))]
+    private string _requestTimeoutText = "30";
+
+    public int RequestTimeoutSeconds
+    {
+        get => int.TryParse(RequestTimeoutText, out var seconds) ? seconds : 0;
+        set => RequestTimeoutText = value.ToString();
+    }
 
     [ObservableProperty]
     private bool _requestFollowRedirects = true;
@@ -228,6 +236,9 @@ public partial class RequestWorkspaceViewModel : ObservableObject
     [ObservableProperty]
     private Guid? _activeCollectionItemId;
 
+    // History can replay folder scripts while another tab owns the write link.
+    internal Guid? CollectionContextItemId { get; private set; }
+
     [ObservableProperty]
     private string _preRequestScript = string.Empty;
 
@@ -267,14 +278,30 @@ public partial class RequestWorkspaceViewModel : ObservableObject
         RefreshBinaryFileInfo();
         MarkRequestChanged();
     }
-    partial void OnRequestBodyChanged(string value) => MarkRequestChanged();
+    partial void OnRequestBodyChanged(string value)
+    {
+        _unreadableBody = null;
+        MarkRequestChanged();
+    }
     partial void OnSelectedAuthModeChanged(AuthMode value) => MarkRequestChanged();
-    partial void OnAuthTokenChanged(string value) => MarkRequestChanged();
+    partial void OnAuthTokenChanged(string value)
+    {
+        _unreadableToken = null;
+        MarkRequestChanged();
+    }
     partial void OnAuthUsernameChanged(string value) => MarkRequestChanged();
-    partial void OnAuthPasswordChanged(string value) => MarkRequestChanged();
+    partial void OnAuthPasswordChanged(string value)
+    {
+        _unreadablePassword = null;
+        MarkRequestChanged();
+    }
     partial void OnApiKeyHeaderChanged(string value) => MarkRequestChanged();
-    partial void OnApiKeyValueChanged(string value) => MarkRequestChanged();
-    partial void OnRequestTimeoutSecondsChanged(int value) => MarkRequestChanged();
+    partial void OnApiKeyValueChanged(string value)
+    {
+        _unreadableApiKey = null;
+        MarkRequestChanged();
+    }
+    partial void OnRequestTimeoutTextChanged(string value) => MarkRequestChanged();
     partial void OnRequestFollowRedirectsChanged(bool value) => MarkRequestChanged();
     partial void OnCorsEnabledChanged(bool value) => MarkRequestChanged();
     partial void OnCorsOriginChanged(string value) => MarkRequestChanged();
@@ -351,12 +378,14 @@ public partial class RequestWorkspaceViewModel : ObservableObject
         SavedRequestId = ActiveSavedRequestId,
         CollectionId = ActiveCollectionId,
         CollectionItemId = ActiveCollectionItemId,
+        CollectionContextItemId = CollectionContextItemId,
         ActiveRequestName = ActiveRequestName,
         RequestMode = SelectedRequestMode,
+        InvalidTimeoutText = IsRequestTimeoutValid() ? null : RequestTimeoutText,
         SelectedRequestTabIndex = SelectedRequestTabIndex,
         SelectedResponseTabIndex = SelectedResponseTabIndex,
         IsDirty = IsDirty,
-        Request = BuildRequestModel()
+        Request = BuildRequestModel(includeIncompleteRows: true)
     };
 
     public void ApplyDraft(RequestTabDraft draft)
@@ -364,8 +393,9 @@ public partial class RequestWorkspaceViewModel : ObservableObject
         _suppressChangeNotifications = true;
         Id = draft.Id == Guid.Empty ? Guid.NewGuid() : draft.Id;
         ActiveSavedRequestId = draft.SavedRequestId;
-        ActiveCollectionId = draft.CollectionId;
-        ActiveCollectionItemId = draft.CollectionItemId;
+        ActiveCollectionId = draft.SavedRequestId.HasValue ? null : draft.CollectionId;
+        ActiveCollectionItemId = ActiveCollectionId.HasValue ? draft.CollectionItemId : null;
+        CollectionContextItemId = ActiveCollectionId.HasValue ? draft.CollectionContextItemId ?? ActiveCollectionItemId : null;
         ActiveRequestName = draft.ActiveRequestName ?? string.Empty;
         SelectedRequestMode = draft.RequestMode;
         SelectedRequestTabIndex = Math.Max(0, draft.SelectedRequestTabIndex);
@@ -374,6 +404,8 @@ public partial class RequestWorkspaceViewModel : ObservableObject
             ? 0
             : Math.Max(0, draft.SelectedResponseTabIndex);
         PopulateFromRequest(draft.Request);
+        if (draft.InvalidTimeoutText != null)
+            RequestTimeoutText = draft.InvalidTimeoutText;
         ClearResponse();
         IsDirty = draft.IsDirty;
         StatusText = draft.SecretsUnreadable ? $"Restored tab - {RequestSecrets.UnreadableNote}" : "Restored tab";
@@ -386,7 +418,7 @@ public partial class RequestWorkspaceViewModel : ObservableObject
         _suppressChangeNotifications = true;
         ActiveSavedRequestId = saved.Id;
         ActiveCollectionId = null;
-        ActiveCollectionItemId = null;
+        ActiveCollectionItemId = CollectionContextItemId = null;
         ActiveRequestName = saved.Name;
         SelectedRequestMode = RequestMode.Http;
         PopulateFromRequest(saved.Request);
@@ -406,12 +438,13 @@ public partial class RequestWorkspaceViewModel : ObservableObject
     /// <param name="collectionId">Collection whose variables and scripts apply to the draft.</param>
     /// <param name="collectionItem">The request in that collection the draft belongs to, if it still exists.</param>
     public void LoadRequestDraft(RequestModel request, string statusText, bool isDirty, SavedRequest? linkedSaved = null,
-        Guid? collectionId = null, CollectionItem? collectionItem = null)
+        Guid? collectionId = null, CollectionItem? collectionItem = null, Guid? contextItemId = null)
     {
         _suppressChangeNotifications = true;
         ActiveSavedRequestId = linkedSaved?.Id;
         ActiveCollectionId = collectionId;
         ActiveCollectionItemId = collectionItem?.Id;
+        CollectionContextItemId = contextItemId ?? ActiveCollectionItemId;
         ActiveRequestName = linkedSaved?.Name ?? collectionItem?.Name ?? string.Empty;
         SelectedRequestMode = RequestMode.Http;
         PopulateFromRequest(request);
@@ -428,7 +461,7 @@ public partial class RequestWorkspaceViewModel : ObservableObject
         _suppressChangeNotifications = true;
         ActiveSavedRequestId = null;
         ActiveCollectionId = null;
-        ActiveCollectionItemId = null;
+        ActiveCollectionItemId = CollectionContextItemId = null;
         ActiveRequestName = string.Empty;
         PreRequestScript = string.Empty;
         TestScript = string.Empty;
@@ -449,6 +482,7 @@ public partial class RequestWorkspaceViewModel : ObservableObject
         AuthPassword = string.Empty;
         ApiKeyHeader = RequestComposer.DefaultApiKeyHeader;
         ApiKeyValue = string.Empty;
+        _unreadableToken = _unreadablePassword = _unreadableApiKey = _unreadableBody = null;
         RequestTimeoutSeconds = _owner.CurrentSettings.DefaultTimeoutSeconds;
         RequestFollowRedirects = _owner.CurrentSettings.DefaultFollowRedirects;
         CorsEnabled = false;
@@ -471,7 +505,7 @@ public partial class RequestWorkspaceViewModel : ObservableObject
         _suppressChangeNotifications = true;
         ActiveSavedRequestId = null;
         ActiveCollectionId = collection.Id;
-        ActiveCollectionItemId = item.Id;
+        ActiveCollectionItemId = CollectionContextItemId = item.Id;
         ActiveRequestName = item.Name;
         SelectedRequestMode = RequestMode.Http;
         PopulateFromRequest(item.Request ?? new RequestModel());
@@ -489,7 +523,7 @@ public partial class RequestWorkspaceViewModel : ObservableObject
     {
         ActiveSavedRequestId = null;
         ActiveCollectionId = collection.Id;
-        ActiveCollectionItemId = item.Id;
+        ActiveCollectionItemId = CollectionContextItemId = item.Id;
         ActiveRequestName = item.Name;
         IsDirty = EditRevision != savedRevision;
         RefreshTitleAndSession();
@@ -505,11 +539,12 @@ public partial class RequestWorkspaceViewModel : ObservableObject
         {
             ActiveCollectionId = null;
         }
-        else if (ActiveCollectionItemId is not { } itemId || !itemIds.Contains(itemId))
+        else if (CollectionContextItemId is not { } itemId || !itemIds.Contains(itemId))
         {
             return;
         }
 
+        CollectionContextItemId = null;
         if (ActiveCollectionItemId.HasValue)
         {
             ActiveCollectionItemId = null;
@@ -583,22 +618,22 @@ public partial class RequestWorkspaceViewModel : ObservableObject
     private sealed record ScriptChain(List<string> PreRequest, List<string> Test);
 
     /// <exception cref="FormatException">The URL (after substitution) or a header is invalid.</exception>
-    private PreparedRequest PrepareSend(IReadOnlyDictionary<string, string> variables,
+    private static PreparedRequest PrepareSend(RequestModel snapshot, IReadOnlyDictionary<string, string> variables,
         IReadOnlyList<KeyValuePair<string, string>>? scriptedHeaders)
     {
-        var (resolved, unresolved) = VariableResolver.ResolveRequest(BuildSendModel(scriptedHeaders), variables);
+        var (resolved, unresolved) = VariableResolver.ResolveRequest(BuildSendModel(snapshot, scriptedHeaders), variables);
         resolved.Url = RequireValidUrl(resolved.Url, unresolved);
-        return new PreparedRequest(resolved, SelectedMethod.ToString(), BuildCorsRequestedHeaders(resolved), unresolved);
+        return new PreparedRequest(resolved, resolved.Method.ToString(), BuildCorsRequestedHeaders(resolved), unresolved);
     }
 
     /// <exception cref="FormatException">The URL (after substitution) or a header is invalid.</exception>
-    private PreparedRequest PreparePreflight(IReadOnlyDictionary<string, string> variables)
+    private static PreparedRequest PreparePreflight(RequestModel snapshot, IReadOnlyDictionary<string, string> variables)
     {
-        var method = string.IsNullOrWhiteSpace(CorsRequestMethod)
-            ? SelectedMethod.ToString()
-            : CorsRequestMethod.Trim();
+        var method = string.IsNullOrWhiteSpace(snapshot.CorsRequestMethod)
+            ? snapshot.Method.ToString()
+            : snapshot.CorsRequestMethod.Trim();
 
-        var (baseModel, unresolved) = VariableResolver.ResolveRequest(BuildRequestModel(), variables);
+        var (baseModel, unresolved) = VariableResolver.ResolveRequest(snapshot, variables);
         baseModel.Url = RequireValidUrl(baseModel.Url, unresolved);
         var requestedHeaders = BuildCorsRequestedHeaders(baseModel, method);
         return new PreparedRequest(BuildPreflightModel(baseModel, method, requestedHeaders), method, requestedHeaders, unresolved);
@@ -633,7 +668,7 @@ public partial class RequestWorkspaceViewModel : ObservableObject
         {
             preRequest.Add(collection.PreRequestScript);
             test.Add(collection.TestScript);
-            if (ActiveCollectionItemId is { } itemId)
+            if (CollectionContextItemId is { } itemId)
             {
                 foreach (var folder in collection.FindPath(itemId).Where(i => i.IsFolder))
                 {
@@ -711,6 +746,13 @@ public partial class RequestWorkspaceViewModel : ObservableObject
         }
     }
 
+    private static string TestSummary(ICollection<ScriptTestResult> tests)
+    {
+        var skipped = tests.Count(t => t.Skipped);
+        var passed = tests.Count(t => !t.Skipped && t.Passed);
+        return $"{passed}/{tests.Count - skipped} passed" + (skipped > 0 ? $", {skipped} skipped" : "");
+    }
+
     private void ShowScriptOutput(ScriptResult? preRequest, ScriptResult? test)
     {
         var results = new[] { preRequest, test }.Where(r => r is not null).Select(r => r!).ToList();
@@ -723,7 +765,7 @@ public partial class RequestWorkspaceViewModel : ObservableObject
         ScriptError = preRequest is { Succeeded: false }
             ? $"Pre-request script: {preRequest.Error}"
             : test is { Succeeded: false } ? $"Test script: {test.Error}" : string.Empty;
-        TestsTabHeader = tests.Count == 0 ? "Tests" : $"Tests ({tests.Count(t => t.Passed)}/{tests.Count})";
+        TestsTabHeader = tests.Count == 0 ? "Tests" : $"Tests ({TestSummary(tests)})";
         HasScriptOutput = tests.Count > 0 || ScriptConsoleText.Length > 0 || ScriptError.Length > 0;
     }
 
@@ -745,7 +787,12 @@ public partial class RequestWorkspaceViewModel : ObservableObject
 
         // Snapshot before the first await: the plain request (placeholders as typed, no
         // injected Origin header), so history entries stay clean and hold no variable values.
-        var historyModel = isPreflight ? null : BuildRequestModel();
+        var snapshot = BuildRequestModel();
+        var mode = SelectedRequestMode;
+        var savedId = ActiveSavedRequestId;
+        var savedName = ActiveRequestName;
+        var collectionId = ActiveCollectionId;
+        var contextItemId = CollectionContextItemId;
         var requestName = Title;
         var owners = CurrentVariableOwners();
         var scopes = owners.ToScopes();
@@ -761,14 +808,14 @@ public partial class RequestWorkspaceViewModel : ObservableObject
         try
         {
             IReadOnlyList<KeyValuePair<string, string>>? scriptedHeaders = null;
-            if (scripts is { PreRequest.Count: > 0 } && historyModel is not null)
+            if (scripts is { PreRequest.Count: > 0 })
             {
-                var headersIn = EnabledHeaders(historyModel);
+                var headersIn = EnabledHeaders(snapshot);
                 var context = new ScriptContext
                 {
                     EventName = "prerequest",
                     RequestName = requestName,
-                    Request = new ScriptRequest(historyModel.Method.ToString(), historyModel.Url, headersIn, historyModel.BodyText),
+                    Request = new ScriptRequest(snapshot.Method.ToString(), snapshot.Url, headersIn, snapshot.BodyText),
                     Scopes = scopes
                 };
                 var chain = scripts.PreRequest;
@@ -789,10 +836,11 @@ public partial class RequestWorkspaceViewModel : ObservableObject
             }
 
             var variables = scopes.Merged();
-            var prepared = isPreflight ? PreparePreflight(variables) : PrepareSend(variables, scriptedHeaders);
+            cts.Token.ThrowIfCancellationRequested();
+            var prepared = isPreflight ? PreparePreflight(snapshot, variables) : PrepareSend(snapshot, variables, scriptedHeaders);
             var requestModel = prepared.Model;
 
-            var response = (!isPreflight && SelectedRequestMode == RequestMode.RawSocket)
+            var response = (!isPreflight && mode == RequestMode.RawSocket)
                 ? await _rawSocketService.SendAsync(requestModel, cts.Token)
                 : await _httpService.SendAsync(requestModel, cts.Token);
 
@@ -807,10 +855,10 @@ public partial class RequestWorkspaceViewModel : ObservableObject
             if (response.Diagnostics != null)
                 SelectedResponseTabIndex = ConnectionTabIndex;
 
-            if (CorsEnabled)
+            if (snapshot.CorsEnabled)
             {
                 CorsVerdict = CorsAnalyzer.Analyze(GetEnabledHeaderValue(requestModel, "Origin"), prepared.CorsMethod,
-                    prepared.CorsRequestedHeaders, CorsIncludeCredentials, isPreflight, response);
+                    prepared.CorsRequestedHeaders, snapshot.CorsIncludeCredentials, isPreflight, response);
                 HasCorsVerdict = true;
             }
 
@@ -837,31 +885,31 @@ public partial class RequestWorkspaceViewModel : ObservableObject
             if (response.IsTruncated)
                 StatusText += $" - body truncated at {ResponseText.MaxBodyBytes / (1024 * 1024)} MB";
             if (TestResults.Count > 0)
-                StatusText += $" - tests {TestResults.Count(t => t.Passed)}/{TestResults.Count} passed";
+                StatusText += $" - tests {TestSummary(TestResults)}";
             if (testResult is { Succeeded: false })
                 StatusText += " - test script failed";
             if (prepared.Unresolved.Count > 0)
                 StatusText += $" - no value for {PlaceholderNames(prepared.Unresolved)}";
 
-            if (historyModel != null)
+            if (!isPreflight)
             {
                 // Isolated so a failure here can't discard the response we already have.
                 try
                 {
-                    var snapshot = _persistenceService.SerializeHistorySnapshot(historyModel, out var bodyOmitted);
+                    var serialized = _persistenceService.SerializeHistorySnapshot(snapshot, out var bodyOmitted);
                     _owner.AddHistoryItem(new HistoryItem
                     {
                         Timestamp = DateTime.Now,
-                        Method = historyModel.Method,
-                        Url = historyModel.Url,
+                        Method = snapshot.Method,
+                        Url = snapshot.Url,
                         StatusCode = response.StatusCode,
                         Duration = response.Duration,
-                        RequestSnapshot = snapshot,
+                        RequestSnapshot = serialized,
                         BodyOmitted = bodyOmitted,
-                        SavedRequestId = ActiveSavedRequestId,
-                        SavedRequestName = ActiveSavedRequestId.HasValue ? ActiveRequestName : null,
-                        CollectionId = ActiveCollectionId,
-                        CollectionItemId = ActiveCollectionItemId
+                        SavedRequestId = savedId,
+                        SavedRequestName = savedId.HasValue ? savedName : null,
+                        CollectionId = collectionId,
+                        CollectionItemId = contextItemId
                     });
                 }
                 catch (Exception ex)
@@ -917,7 +965,7 @@ public partial class RequestWorkspaceViewModel : ObservableObject
 
     private bool ScopesAvailable()
     {
-        if (_owner.Environments.IsLoaded && (!ActiveCollectionId.HasValue || _owner.Collections.IsLoaded))
+        if (_owner.Environments.IsLoaded && (!ActiveCollectionId.HasValue || _owner.Collections.Find(ActiveCollectionId) != null))
             return true;
         StatusText = "Request variables and scripts are unavailable until their libraries finish loading.";
         return false;
@@ -957,7 +1005,7 @@ public partial class RequestWorkspaceViewModel : ObservableObject
             : "https://" + url;
     }
 
-    private bool ValidateTimeout()
+    internal bool ValidateTimeout()
     {
         if (IsRequestTimeoutValid())
             return true;
@@ -983,6 +1031,7 @@ public partial class RequestWorkspaceViewModel : ObservableObject
     [RelayCommand]
     public async Task ExportRequestAsync()
     {
+        if (!ValidateTimeout()) return;
         var dialog = new SaveFileDialog
         {
             Filter = "JSON Files (*.json)|*.json|All Files (*.*)|*.*",
@@ -1067,7 +1116,7 @@ public partial class RequestWorkspaceViewModel : ObservableObject
     [RelayCommand]
     public void CopyAsCurl()
     {
-        if (!ScopesAvailable())
+        if (!ScopesAvailable() || !ValidateTimeout())
             return;
 
         if (string.IsNullOrWhiteSpace(RequestUrl))
@@ -1081,7 +1130,7 @@ public partial class RequestWorkspaceViewModel : ObservableObject
         {
             // Exactly what Send would put on the wire: variables substituted, CORS Origin
             // header included. (Pre-request scripts aren't run for an export.)
-            var prepared = PrepareSend(CurrentVariableOwners().ToScopes().Merged(), scriptedHeaders: null);
+            var prepared = PrepareSend(BuildRequestModel(), CurrentVariableOwners().ToScopes().Merged(), scriptedHeaders: null);
             result = CurlExporter.Generate(prepared.Model, _owner.CurrentSettings.CurlExportStyle);
             if (prepared.Unresolved.Count > 0)
             {
@@ -1106,6 +1155,7 @@ public partial class RequestWorkspaceViewModel : ObservableObject
     [RelayCommand]
     public async Task SaveCurrentRequestAsync()
     {
+        if (!ValidateTimeout()) return;
         try
         {
             // A tab opened from a collection saves back into that collection.
@@ -1121,7 +1171,7 @@ public partial class RequestWorkspaceViewModel : ObservableObject
                 if (existing is null && !_owner.IsSavedLibraryLoaded)
                 {
                     // The linked entry may simply not be loaded yet; saving now would create a duplicate.
-                    StatusText = "Saved requests are still loading - try again in a moment";
+                    StatusText = "The saved request is unavailable. Retry after it has loaded.";
                     return;
                 }
 
@@ -1131,7 +1181,7 @@ public partial class RequestWorkspaceViewModel : ObservableObject
                     existing.Request = requestModel;
                     try
                     {
-                        await _savedRequestService.SaveAsync(existing);
+                        await _owner.TrackWrite(_savedRequestService.SaveAsync(existing));
                     }
                     catch
                     {
@@ -1158,8 +1208,9 @@ public partial class RequestWorkspaceViewModel : ObservableObject
             };
 
             // Only link the tab and list the entry once it's actually on disk.
-            await _savedRequestService.SaveAsync(saved);
-            ActiveCollectionItemId = null;
+            await _owner.TrackWrite(_savedRequestService.SaveAsync(saved));
+            ActiveCollectionId = null;
+            ActiveCollectionItemId = CollectionContextItemId = null;
             ActiveSavedRequestId = saved.Id;
             ActiveRequestName = saved.Name;
             _owner.SavedRequests.Insert(0, saved);
@@ -1430,7 +1481,7 @@ public partial class RequestWorkspaceViewModel : ObservableObject
         OnPropertyChanged(nameof(BinaryContentTypeSource));
     }
 
-    public RequestModel BuildRequestModel()
+    public RequestModel BuildRequestModel(bool includeIncompleteRows = false)
     {
         return new RequestModel
         {
@@ -1438,17 +1489,21 @@ public partial class RequestWorkspaceViewModel : ObservableObject
             Method = SelectedMethod,
             Url = RequestUrl,
             Headers = RequestHeaders
-                .Where(h => !string.IsNullOrWhiteSpace(h.Key))
-                .Select(h => new HeaderItemData { Key = h.Key, Value = h.Value, IsEnabled = h.IsEnabled })
+                .Where(h => includeIncompleteRows || !string.IsNullOrWhiteSpace(h.Key))
+                .Select(h => new HeaderItemData { Key = h.Key, Value = h.Value, IsEnabled = h.IsEnabled, UnreadableValue = h.UnreadableValue })
                 .ToList(),
             QueryParams = QueryParams
-                .Where(p => !string.IsNullOrWhiteSpace(p.Key))
-                .Select(p => new QueryParamData { Key = p.Key, Value = p.Value, IsEnabled = p.IsEnabled })
+                .Where(p => includeIncompleteRows || !string.IsNullOrWhiteSpace(p.Key))
+                .Select(p => new QueryParamData
+                {
+                    Key = p.Key, Value = p.Value, IsEnabled = p.IsEnabled, UnreadableValue = p.UnreadableValue,
+                    IsSecret = p.IsSecret, KeyOnly = p.KeyOnly
+                })
                 .ToList(),
             BodyMode = SelectedBodyMode,
             BodyText = RequestBody,
             FormFields = FormFields
-                .Where(f => !string.IsNullOrWhiteSpace(f.Key) || f.HasFile)
+                .Where(f => includeIncompleteRows || !string.IsNullOrWhiteSpace(f.Key) || f.HasFile)
                 .Select(f => f.ToData())
                 .ToList(),
             BinaryFilePath = BinaryFilePath,
@@ -1458,6 +1513,10 @@ public partial class RequestWorkspaceViewModel : ObservableObject
             AuthPassword = AuthPassword,
             ApiKeyHeader = ApiKeyHeader,
             ApiKeyValue = ApiKeyValue,
+            UnreadableToken = _unreadableToken,
+            UnreadablePassword = _unreadablePassword,
+            UnreadableApiKey = _unreadableApiKey,
+            UnreadableBody = _unreadableBody,
             TimeoutSeconds = Math.Clamp(RequestTimeoutSeconds, 1, 300),
             FollowRedirects = RequestFollowRedirects,
             CorsEnabled = CorsEnabled,
@@ -1475,28 +1534,27 @@ public partial class RequestWorkspaceViewModel : ObservableObject
     /// injected CORS <c>Origin</c> header when CORS testing is enabled. The injection lives here
     /// (not in <see cref="BuildRequestModel"/>) so saved/exported requests keep a clean Headers list.
     /// </summary>
+    /// <param name="snapshot">The editable values captured at the start of the send.</param>
     /// <param name="scriptedHeaders">The header list a pre-request script left, when it changed it.</param>
-    private RequestModel BuildSendModel(IReadOnlyList<KeyValuePair<string, string>>? scriptedHeaders = null)
+    private static RequestModel BuildSendModel(RequestModel snapshot, IReadOnlyList<KeyValuePair<string, string>>? scriptedHeaders = null)
     {
-        var model = BuildRequestModel();
+        var model = snapshot.Clone();
         if (scriptedHeaders is not null)
             model.Headers = scriptedHeaders.Select(h => new HeaderItemData { Key = h.Key, Value = h.Value }).ToList();
 
-        if (CorsEnabled && !string.IsNullOrWhiteSpace(CorsOrigin))
-            SetHeader(model, "Origin", CorsOrigin.Trim());
+        if (model.CorsEnabled && !string.IsNullOrWhiteSpace(model.CorsOrigin))
+            SetHeader(model, "Origin", model.CorsOrigin.Trim());
 
         return model;
     }
 
-    private RequestModel BuildPreflightModel(RequestModel baseModel, string method, string requestedHeaders)
+    private static RequestModel BuildPreflightModel(RequestModel baseModel, string method, string requestedHeaders)
     {
         var model = new RequestModel
         {
             Method = HttpMethodType.OPTIONS,
             Url = baseModel.Url,
-            QueryParams = baseModel.QueryParams
-                .Select(p => new QueryParamData { Key = p.Key, Value = p.Value, IsEnabled = p.IsEnabled })
-                .ToList(),
+            QueryParams = baseModel.QueryParams.Select(p => p.Clone()).ToList(),
             BodyMode = BodyMode.None,
             BodyText = string.Empty,
             AuthMode = AuthMode.None,
@@ -1504,11 +1562,11 @@ public partial class RequestWorkspaceViewModel : ObservableObject
             // A browser never follows a redirect on a preflight: it fails the request. Show
             // the 3xx itself, which the analysis reports as a failed preflight status.
             FollowRedirects = false,
-            CorsEnabled = CorsEnabled,
+            CorsEnabled = baseModel.CorsEnabled,
             CorsOrigin = baseModel.CorsOrigin,
-            CorsRequestMethod = CorsRequestMethod,
+            CorsRequestMethod = baseModel.CorsRequestMethod,
             CorsRequestHeaders = baseModel.CorsRequestHeaders,
-            CorsIncludeCredentials = CorsIncludeCredentials
+            CorsIncludeCredentials = baseModel.CorsIncludeCredentials
         };
 
         var origin = !string.IsNullOrWhiteSpace(baseModel.CorsOrigin)
@@ -1541,7 +1599,7 @@ public partial class RequestWorkspaceViewModel : ObservableObject
     // as composed for the wire (Headers rows, auth, effective Content-Type) that is neither
     // CORS-safelisted nor controlled by the browser itself.
     /// <exception cref="FormatException">A header or the URL is invalid.</exception>
-    private string BuildCorsRequestedHeaders(RequestModel model, string? methodOverride = null)
+    private static string BuildCorsRequestedHeaders(RequestModel model, string? methodOverride = null)
     {
         if (!string.IsNullOrWhiteSpace(model.CorsRequestHeaders))
             return model.CorsRequestHeaders.Trim();
@@ -1558,13 +1616,17 @@ public partial class RequestWorkspaceViewModel : ObservableObject
 
         RequestHeaders.Clear();
         foreach (var h in request.Headers)
-            RequestHeaders.Add(new HeaderItem { Key = h.Key, Value = h.Value, IsEnabled = h.IsEnabled });
+            RequestHeaders.Add(new HeaderItem { Key = h.Key, Value = h.Value, IsEnabled = h.IsEnabled, UnreadableValue = h.UnreadableValue });
         if (RequestHeaders.Count == 0)
             RequestHeaders.Add(new HeaderItem());
 
         QueryParams.Clear();
         foreach (var p in request.QueryParams)
-            QueryParams.Add(new QueryParamItem { Key = p.Key, Value = p.Value, IsEnabled = p.IsEnabled });
+            QueryParams.Add(new QueryParamItem
+            {
+                Key = p.Key, Value = p.Value, IsEnabled = p.IsEnabled, UnreadableValue = p.UnreadableValue,
+                IsSecret = p.IsSecret, KeyOnly = p.KeyOnly
+            });
         if (QueryParams.Count == 0)
             QueryParams.Add(new QueryParamItem());
 
@@ -1583,6 +1645,10 @@ public partial class RequestWorkspaceViewModel : ObservableObject
         AuthPassword = request.AuthPassword;
         ApiKeyHeader = string.IsNullOrWhiteSpace(request.ApiKeyHeader) ? RequestComposer.DefaultApiKeyHeader : request.ApiKeyHeader;
         ApiKeyValue = request.ApiKeyValue;
+        _unreadableToken = request.UnreadableToken;
+        _unreadablePassword = request.UnreadablePassword;
+        _unreadableApiKey = request.UnreadableApiKey;
+        _unreadableBody = request.UnreadableBody;
         RequestTimeoutSeconds = request.TimeoutSeconds is >= 1 and <= 300
             ? request.TimeoutSeconds
             : _owner.CurrentSettings.DefaultTimeoutSeconds;

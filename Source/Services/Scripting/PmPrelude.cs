@@ -173,7 +173,12 @@ internal static class PmPrelude
             globals: scope(S.globals),
             expect: function (value, message) { return new Assertion(value, message); },
             test: function (name, fn) {
-              try { fn(); out.tests.push({ name: String(name), passed: true }); }
+              try {
+                var result = fn();
+                if (result && typeof result.then === 'function')
+                    throw new Error('Async pm.test callbacks are not supported. Use a synchronous assertion.');
+                out.tests.push({ name: String(name), passed: true });
+              }
               catch (e) { out.tests.push({ name: String(name), passed: false, error: e && e.message ? e.message : String(e) }); }
             },
             sendRequest: unsupported('pm.sendRequest'),
@@ -184,7 +189,7 @@ internal static class PmPrelude
               body: { raw: ctx.request.body, toString: function () { return ctx.request.body; } }
             }
           };
-          pm.test.skip = function (name) { out.tests.push({ name: String(name), passed: true, skipped: true }); };
+          pm.test.skip = function (name) { out.tests.push({ name: String(name), passed: false, skipped: true }); };
           Object.defineProperty(pm, 'cookies', { get: unsupported('pm.cookies') });
 
           var res = ctx.response;

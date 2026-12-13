@@ -20,6 +20,8 @@ public partial class MainViewModel : ObservableObject
     private readonly SavedRequestService _savedRequestService;
     private readonly RequestTabSessionService _tabSessionService;
     private SettingsModel _settings = new();
+    private bool _settingsLoadFailed;
+    private readonly HashSet<Task> _pendingWrites = [];
     private CancellationTokenSource? _aiImportCts;
     private Timer? _tabSessionSaveTimer;
     private bool _suppressTabSessionSave;
@@ -126,7 +128,7 @@ public partial class MainViewModel : ObservableObject
         if (tab is null)
             return;
 
-        if (tab.IsDirty && !tab.IsBlank)
+        if (tab.IsDirty)
         {
             var result = MessageBox.Show(
                 "Close this unsaved request tab?",
@@ -161,7 +163,8 @@ public partial class MainViewModel : ObservableObject
             return;
 
         var duplicate = CreateWorkspace();
-        duplicate.LoadRequestDraft(SelectedTab.BuildRequestModel(), "Duplicated tab", isDirty: true);
+        duplicate.LoadRequestDraft(SelectedTab.BuildRequestModel(includeIncompleteRows: true), "Duplicated tab", isDirty: true,
+            collectionId: SelectedTab.ActiveCollectionId, contextItemId: SelectedTab.CollectionContextItemId);
         Tabs.Insert(Tabs.IndexOf(SelectedTab) + 1, duplicate);
         SelectedTab = duplicate;
     }
@@ -207,7 +210,7 @@ public partial class MainViewModel : ObservableObject
             try
             {
                 var request = await _persistenceService.LoadRequestAsync(dialog.FileName);
-                if (request != null)
+                if (request != null && Views.ImportReviewWindow.Accept(new ImportReview(request)))
                 {
                     var tab = GetSmartOpenTarget();
                     tab.LoadRequestDraft(request, $"Imported {Path.GetFileName(dialog.FileName)}", isDirty: true);
@@ -242,7 +245,7 @@ public partial class MainViewModel : ObservableObject
         HistoryItems.Clear();
         try
         {
-            await _persistenceService.SaveHistoryAsync([], _settings.MaxHistoryItems, mergeWithDisk: false);
+            await TrackWrite(_persistenceService.SaveHistoryAsync([], _settings.MaxHistoryItems, mergeWithDisk: false));
         }
         catch (Exception ex)
         {
@@ -284,11 +287,11 @@ public partial class MainViewModel : ObservableObject
 
         // The collection gives the draft its variables and scripts back. It stays linked to
         // the request it was sent from only if that still exists and isn't open elsewhere.
-        var collection = Collections.Find(item.CollectionId);
-        var collectionItem = item.CollectionItemId is { } itemId && collection?.FindItem(itemId) is { IsFolder: false } found &&
-                             !Tabs.Any(t => t.ActiveCollectionItemId == itemId)
-            ? found
-            : null;
+        var collection = saved is null ? Collections.Find(item.CollectionId) : null;
+        var contextItem = item.CollectionItemId is { } itemId && collection?.FindItem(itemId) is { IsFolder: false } found
+            ? found : null;
+        var collectionItem = contextItem is not null && !Tabs.Any(t => t.ActiveCollectionItemId == contextItem.Id)
+            ? contextItem : null;
 
         var isDirty = saved is not null ? !RequestsMatch(request, saved.Request)
             : collectionItem is not null ? !RequestsMatch(request, collectionItem.Request!)
@@ -296,7 +299,7 @@ public partial class MainViewModel : ObservableObject
 
         var tab = GetSmartOpenTarget();
         tab.LoadRequestDraft(request, status, isDirty, linkedSaved: saved,
-            collectionId: collection?.Id, collectionItem: saved is null ? collectionItem : null);
+            collectionId: collection?.Id, collectionItem: collectionItem, contextItemId: contextItem?.Id);
     }
 
     [RelayCommand]
@@ -403,7 +406,7 @@ public partial class MainViewModel : ObservableObject
     {
         try
         {
-            await _savedRequestService.SaveAsync(saved);
+            await TrackWrite(_savedRequestService.SaveAsync(saved));
             return true;
         }
         catch (Exception ex)
@@ -495,7 +498,7 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void ApplyAiImport()
     {
-        if (AiImportResult?.Request is null)
+        if (AiImportResult?.Request is null || !Views.ImportReviewWindow.Accept(new ImportReview(AiImportResult.Request)))
             return;
 
         var tab = GetSmartOpenTarget();
@@ -515,6 +518,9 @@ public partial class MainViewModel : ObservableObject
 
         if (dialog.ShowDialog() == true)
         {
+            if (_settingsLoadFailed && MessageBox.Show("Settings could not be read at startup. Replace the original file with these settings?",
+                    "Replace settings", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+                return;
             var previousHistoryPath = _persistenceService.EffectiveHistoryFilePath;
             var previousSetting = _settings.HistoryFilePath;
             var candidate = new PersistenceService();
@@ -535,7 +541,8 @@ public partial class MainViewModel : ObservableObject
             ApplySettings();
             try
             {
-                await _persistenceService.SaveSettingsAsync(_settings);
+                await TrackWrite(_persistenceService.SaveSettingsAsync(_settings));
+                _settingsLoadFailed = false;
             }
             catch (Exception ex)
             {
@@ -547,7 +554,18 @@ public partial class MainViewModel : ObservableObject
 
     public async Task LoadSettingsFromDiskAsync()
     {
-        _settings = await _persistenceService.LoadSettingsAsync();
+        try
+        {
+            _settings = await _persistenceService.LoadSettingsAsync();
+            _settingsLoadFailed = false;
+        }
+        catch
+        {
+            _settingsLoadFailed = true;
+            _settings = new SettingsModel { RunScripts = false };
+            ApplySettings();
+            throw;
+        }
         ApplySettings();
 
         if (SelectedTab is { IsBlank: true, IsDirty: false } tab)
@@ -584,16 +602,17 @@ public partial class MainViewModel : ObservableObject
 
     public async Task LoadSavedRequestsFromDiskAsync()
     {
-        try
+        var items = await _savedRequestService.LoadAllAsync();
+        // Keep entries created from the UI while the startup read was in flight.
+        var existingIds = SavedRequests.Select(r => r.Id).ToHashSet();
+        foreach (var item in items)
         {
-            var items = await _savedRequestService.LoadAllAsync();
-            foreach (var item in items)
+            if (existingIds.Add(item.Id))
                 SavedRequests.Add(item);
         }
-        finally
-        {
-            IsSavedLibraryLoaded = true;
-        }
+        IsSavedLibraryLoaded = _savedRequestService.UnavailableFiles.Count == 0;
+        if (!IsSavedLibraryLoaded)
+            throw new IOException($"Could not read {_savedRequestService.UnavailableFiles.Count} request file(s). Existing tab links have been retained.");
     }
 
     public async Task RestoreTabsFromDiskAsync()
@@ -658,6 +677,7 @@ public partial class MainViewModel : ObservableObject
     // loaded, refresh their names (renamed since) or drop links to deleted entries.
     public void RelinkTabsToSavedRequests()
     {
+        if (!IsSavedLibraryLoaded) return;
         foreach (var tab in Tabs)
         {
             if (tab.ActiveSavedRequestId is not { } id)
@@ -678,7 +698,8 @@ public partial class MainViewModel : ObservableObject
             return;
 
         _settings.ActiveEnvironmentId = id;
-        _ = SaveSettingsQuietlyAsync();
+        if (!_settingsLoadFailed)
+            _ = TrackWrite(SaveSettingsQuietlyAsync());
     }
 
     private async Task SaveSettingsQuietlyAsync()
@@ -698,6 +719,7 @@ public partial class MainViewModel : ObservableObject
     // deleted collections or requests and pick up renames.
     public void RelinkTabsToCollections()
     {
+        if (!Collections.IsComplete) return;
         foreach (var tab in Tabs)
         {
             if (tab.ActiveCollectionId is not { } collectionId)
@@ -708,7 +730,7 @@ public partial class MainViewModel : ObservableObject
             {
                 tab.ClearCollectionLink(collectionId, itemIds: null);
             }
-            else if (tab.ActiveCollectionItemId is { } itemId)
+            else if (tab.CollectionContextItemId is { } itemId)
             {
                 if (collection.FindItem(itemId) is { IsFolder: false } item)
                     tab.RenameCollectionItemLink(itemId, item.Name);
@@ -732,7 +754,49 @@ public partial class MainViewModel : ObservableObject
         GetSmartOpenTarget().LoadCollectionItem(collection, item);
     }
 
-    public async Task SaveTabsSessionNowAsync()
+    // Keep a task visible until its completion, even for
+    // operations started without awaiting them (history, environment selection, scripts).
+    internal async Task TrackWrite(Task operation)
+    {
+        lock (_pendingWrites)
+            _pendingWrites.Add(operation);
+        try
+        {
+            await operation;
+        }
+        finally
+        {
+            lock (_pendingWrites)
+                _pendingWrites.Remove(operation);
+        }
+    }
+
+    internal async Task FlushForCloseAsync(CancellationToken token)
+    {
+        var sends = new List<Task>();
+        foreach (var tab in Tabs.Where(t => t.IsLoading))
+        {
+            tab.CancelCommand.Execute(null);
+            if (tab.SendCommand.ExecutionTask is { } send) sends.Add(send);
+            if (tab.SendPreflightCommand.ExecutionTask is { } probe) sends.Add(probe);
+        }
+        await Task.WhenAll(sends).WaitAsync(token);
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            Task[] pending;
+            lock (_pendingWrites)
+                pending = _pendingWrites.ToArray();
+            if (pending.Length == 0) break;
+            await Task.WhenAll(pending).WaitAsync(token);
+            await Task.Yield(); // let dispatcher continuations finish updating links and queuing writes
+        }
+        await SaveTabsSessionAsync(reportFailure: true).WaitAsync(token);
+    }
+
+    public Task SaveTabsSessionNowAsync() => SaveTabsSessionAsync(reportFailure: false);
+
+    private async Task SaveTabsSessionAsync(bool reportFailure)
     {
         // Until the session has been restored, Tabs holds only a startup placeholder;
         // writing it would replace the user's real session.
@@ -758,6 +822,7 @@ public partial class MainViewModel : ObservableObject
         {
             // Tab drafts are best-effort; saved requests remain the durable source.
             ErrorLog.Write("Save tab session", ex);
+            if (reportFailure) throw;
         }
     }
 
@@ -777,16 +842,17 @@ public partial class MainViewModel : ObservableObject
     {
         HistoryItems.Insert(0, item);
         TrimHistory();
-        _ = PersistHistoryAsync(HistoryItems.ToList());
+        _ = TrackWrite(PersistHistoryAsync(item));
     }
 
-    private async Task PersistHistoryAsync(List<HistoryItem> snapshot)
+    private async Task PersistHistoryAsync(HistoryItem item)
     {
         try
         {
             // Off the UI thread: the merge and serialization cover the whole history.
             var maxItems = _settings.MaxHistoryItems;
-            await _persistenceService.SaveHistoryAsync(snapshot, maxItems);
+            // Never reintroduce entries cleared by a different writer.
+            await _persistenceService.SaveHistoryAsync([item], maxItems);
         }
         catch (Exception ex)
         {
@@ -832,7 +898,7 @@ public partial class MainViewModel : ObservableObject
 
     private RequestWorkspaceViewModel GetSmartOpenTarget()
     {
-        if (SelectedTab is { IsBlank: true } tab)
+        if (SelectedTab is { IsBlank: true, IsDirty: false } tab)
             return tab;
 
         return AddBlankTab(select: true);

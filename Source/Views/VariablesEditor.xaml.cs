@@ -34,7 +34,15 @@ public partial class VariablesEditor : UserControl
         Grid.CommitEdit(DataGridEditingUnit.Row, exitEditingMode: true);
         return _rows
             .Where(v => !string.IsNullOrWhiteSpace(v.Key))
-            .Select(v => new CollectionVariable { Key = v.Key.Trim(), Value = v.Value ?? string.Empty, IsEnabled = v.IsEnabled, IsSecret = v.IsSecret })
+            .Select(v =>
+            {
+                var copy = v.Clone();
+                copy.Key = copy.Key.Trim();
+                copy.Value ??= string.Empty;
+                if (copy.Value.Length > 0)
+                    copy.UnreadableValue = null;
+                return copy;
+            })
             .ToList();
     }
 

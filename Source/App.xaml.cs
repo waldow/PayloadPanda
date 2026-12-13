@@ -59,7 +59,7 @@ public partial class App : Application
         // Tabs are restored right after settings so the window shows the real session at once;
         // the saved-request library (potentially thousands of files) loads after that.
         var failures = new List<string>();
-        await TryLoadAsync("settings", MainViewModel.LoadSettingsFromDiskAsync, failures);
+        await TryLoadAsync("settings (scripts are disabled until settings are restored)", MainViewModel.LoadSettingsFromDiskAsync, failures);
         await TryLoadAsync("tab session (tab autosave is paused for this run)", MainViewModel.RestoreTabsFromDiskAsync, failures);
         // Small and needed by any send, so before the history and the libraries.
         await TryLoadAsync("environments", MainViewModel.Environments.LoadFromDiskAsync, failures);
@@ -92,9 +92,7 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
-        // An instance that handed over to an already running one has no session to save.
-        if (_singleInstance is { IsFirst: true })
-            MainViewModel.SaveTabsSessionNowAsync().GetAwaiter().GetResult();
+        // MainWindow drains pending writes asynchronously before closing.
         _singleInstance?.Dispose();
         base.OnExit(e);
     }

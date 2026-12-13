@@ -98,6 +98,7 @@ public partial class CollectionsViewModel : ObservableObject
 
     // False while collections are still loading at startup (tabs are restored before them).
     public bool IsLoaded { get; private set; }
+    public bool IsComplete => IsLoaded && _service.UnavailableFiles.Count == 0;
 
     [ObservableProperty]
     private string _statusText = string.Empty;
@@ -107,9 +108,16 @@ public partial class CollectionsViewModel : ObservableObject
 
     public async Task LoadFromDiskAsync()
     {
-        foreach (var collection in await _service.LoadAllAsync())
-            Roots.Add(CollectionNodeViewModel.Build(collection));
+        var items = await _service.LoadAllAsync();
+        var existingIds = Roots.Select(r => r.Collection.Id).ToHashSet();
+        foreach (var collection in items)
+        {
+            if (existingIds.Add(collection.Id))
+                Roots.Add(CollectionNodeViewModel.Build(collection));
+        }
         IsLoaded = true;
+        if (!IsComplete)
+            throw new IOException($"Could not read {_service.UnavailableFiles.Count} collection file(s). Existing tab links have been retained.");
     }
 
     // ==================== Operations ====================
@@ -118,6 +126,8 @@ public partial class CollectionsViewModel : ObservableObject
     public async Task<PostmanImportResult?> ImportJsonAsync(string json)
     {
         var result = PostmanCollectionConverter.Import(json);
+        if (!Views.ImportReviewWindow.Accept(new ImportReview(result.Collection)))
+            return null;
         return await AddCollectionAsync(result.Collection) ? result : null;
     }
 
@@ -150,6 +160,7 @@ public partial class CollectionsViewModel : ObservableObject
     /// <summary>Adds the tab's request to a collection or folder and links the tab to the new item.</summary>
     public async Task<bool> AddRequestFromTabAsync(CollectionNodeViewModel parent, RequestWorkspaceViewModel tab)
     {
+        if (!tab.ValidateTimeout()) return false;
         var savedRevision = tab.EditRevision;
         var item = new CollectionItem { Name = tab.Title, Request = tab.BuildRequestModel() };
         parent.ChildItems.Add(item);
@@ -175,10 +186,10 @@ public partial class CollectionsViewModel : ObservableObject
             return false;
 
         var collection = Find(tab.ActiveCollectionId);
-        if (collection is null && !IsLoaded)
+        if (collection is null && !IsComplete)
         {
             // The collection may simply not be loaded yet; saving elsewhere would fork the request.
-            tab.StatusText = "Collections are still loading - try again in a moment";
+            tab.StatusText = "This collection is unavailable. Retry after it has loaded.";
             return true;
         }
         if (collection?.FindItem(itemId) is not { IsFolder: false } item)
@@ -265,7 +276,7 @@ public partial class CollectionsViewModel : ObservableObject
         {
             try
             {
-                _service.Delete(collection.Id);
+                await _owner.TrackWrite(_service.DeleteAsync(collection.Id));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -273,7 +284,9 @@ public partial class CollectionsViewModel : ObservableObject
                 return false;
             }
 
-            Roots.Remove(node);
+            // A concurrent edit may have rebuilt the tree while deletion waited.
+            if (Roots.FirstOrDefault(root => root.Collection.Id == collection.Id) is { } current)
+                Roots.Remove(current);
             foreach (var tab in _owner.Tabs)
                 tab.ClearCollectionLink(collection.Id, itemIds: null);
             return true;
@@ -299,9 +312,10 @@ public partial class CollectionsViewModel : ObservableObject
     }
 
     /// <summary>Takes over the name, description, variables and collection scripts from an edited copy.</summary>
-    public async Task<bool> ApplyEditAsync(CollectionModel collection, CollectionModel edited)
+    public async Task<bool> ApplyEditAsync(CollectionModel collection, CollectionModel edited, CollectionModel original)
     {
         var previous = collection.Clone();
+        edited.Variables.MergeUneditedVariables(original.Variables, collection.Variables);
         Copy(edited, collection);
         if (!await TrySaveAsync(collection))
         {
@@ -332,10 +346,7 @@ public partial class CollectionsViewModel : ObservableObject
     {
         try
         {
-            // The live collection keeps changing on the UI thread; write a snapshot off it.
-            collection.ModifiedAt = DateTime.Now;
-            var snapshot = collection.Clone();
-            await Task.Run(() => _service.SaveAsync(snapshot));
+            await _owner.TrackWrite(_service.SaveAsync(collection));
             collection.SecretsUnreadable = false;
             return true;
         }
@@ -443,10 +454,11 @@ public partial class CollectionsViewModel : ObservableObject
         if (node is null)
             return;
 
-        var editCopy = node.Collection.Clone();
+        var original = node.Collection.Clone();
+        var editCopy = original.Clone();
         var dialog = new Views.CollectionSettingsWindow(editCopy) { Owner = Application.Current.MainWindow };
         if (dialog.ShowDialog() == true)
-            await ApplyEditAsync(node.Collection, editCopy);
+            await ApplyEditAsync(node.Collection, editCopy, original);
     }
 
     [RelayCommand]

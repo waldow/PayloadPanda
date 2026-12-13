@@ -11,6 +11,19 @@ public static class SecretProtector
 {
     private const string Prefix = "DPAPI:";
 
+    internal static string ReadStored(string? stored, out string? unreadable)
+    {
+        unreadable = TryUnprotect(stored, out var plain) ? null : stored;
+        return plain ?? string.Empty;
+    }
+
+    internal static string ForStorage(string? value, string? unreadable, bool sensitive = true)
+    {
+        if (string.IsNullOrEmpty(value))
+            return unreadable ?? string.Empty;
+        return sensitive ? Protect(value)! : value;
+    }
+
     public static string? Protect(string? plaintext)
     {
         if (string.IsNullOrEmpty(plaintext)) return plaintext;

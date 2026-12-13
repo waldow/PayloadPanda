@@ -31,14 +31,17 @@ public class SavedRequestService
         await AtomicFile.WriteAllTextAsync(filePath, json);
     }
 
+    public IReadOnlyList<string> UnavailableFiles { get; private set; } = [];
+
     public Task<List<SavedRequest>> LoadAllAsync() => Task.Run(LoadAll);
 
     // Synchronous reads spread over a few pool threads: with hundreds of small files the
     // per-file latency (antivirus scanning in particular) dominates, and overlapping it
     // keeps startup fast. One file per request, so every read is independent.
-    private static List<SavedRequest> LoadAll()
+    private List<SavedRequest> LoadAll()
     {
         var results = new ConcurrentBag<SavedRequest>();
+        var failures = new ConcurrentBag<string>();
         Parallel.ForEach(
             Directory.EnumerateFiles(RequestsFolder, "*.json"),
             new ParallelOptions { MaxDegreeOfParallelism = 8 },
@@ -47,19 +50,22 @@ public class SavedRequestService
                 try
                 {
                     var request = JsonSerializer.Deserialize<SavedRequest>(File.ReadAllText(file), JsonDefaults.Read);
-                    if (request?.Request != null)
-                    {
-                        request.Request.Normalize();
-                        request.SecretsUnreadable = !RequestSecrets.UnprotectInPlace(request.Request);
-                        results.Add(request);
-                    }
+                    if (request?.Request is null)
+                        throw new JsonException("Expected a saved request.");
+                    if (Guid.TryParse(Path.GetFileNameWithoutExtension(file), out var fileId) && fileId != request.Id)
+                        throw new JsonException("The request ID does not match the file name.");
+                    request.Request.Normalize();
+                    request.SecretsUnreadable = !RequestSecrets.UnprotectInPlace(request.Request);
+                    results.Add(request);
                 }
-                catch
+                catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
                 {
-                    // Skip corrupt files
+                    failures.Add(Path.GetFileName(file));
+                    ErrorLog.Write($"Load saved request {Path.GetFileName(file)}", ex);
                 }
             });
 
+        UnavailableFiles = failures.ToArray();
         return results.OrderByDescending(r => r.ModifiedAt).ToList();
     }
 

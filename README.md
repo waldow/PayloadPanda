@@ -101,6 +101,8 @@ Built for the curious and the stuck:
 - **Not yet**: a collection runner, drag-and-drop reordering, per-tab environments, Postman's separate initial and current values.
 
 ### Import / export
+- **Review imported content** — when a request or collection includes scripts or file paths, inspect them before import. **Trust and import** keeps them. **Import without scripts or paths** removes them from every level, including folders. You can also cancel. Trusted scripts can read enabled secret variables and persist changes when you send.
+- **Redirects in copied commands** — when the HTTP method requires `-X` and redirects are enabled, the command uses `--follow` and needs curl 8.16 or newer. This lets a 303 switch the request to GET. For custom credential headers, the command omits automatic redirects.
 - **Import / export request as JSON** via standard file dialogs — share requests via git, Slack, or wherever.
 - **Copy as cURL** — turns the current request exactly as it would be sent (verb, URL with params, headers, auth, body, and CORS Origin when enabled) into a ready-to-paste `curl` command. Form-data becomes `--form-string` / `-F name=@file;type=…`, binary bodies `--data-binary @file`, and URL-encoded forms `--data-raw` with the exact encoded body. Pick the shell in Settings: **Bash**, **PowerShell 7.3+**, **Windows PowerShell 5.1** or **cmd.exe** — each gets its own quoting, so quotes, `&`, `%`, `$` and backslashes survive the trip. cmd.exe can't carry line breaks, so multi-line JSON bodies are minified (other multi-line bodies get spaces, with a note in the status bar). For a custom credential header, export omits automatic redirects and explains why in the status bar.
 - **AI Import** — paste a curl command, OpenAPI/Swagger snippet, code sample, or plain-English description, and let an LLM extract a structured request (method, URL, headers, query params, body, auth). Preview the parsed JSON before applying. Uses any OpenAI-compatible Chat Completions endpoint (note that the pasted text is sent to it), with configurable model (defaults include `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.2-astra`).
@@ -143,9 +145,10 @@ dotnet build               # Debug
 dotnet build -c Release    # Release
 dotnet run                 # Launch the app
 dotnet test PayloadPanda.Tests/PayloadPanda.Tests.csproj   # Run the tests
+dotnet test PayloadPanda.Windows.Tests/PayloadPanda.Windows.Tests.csproj   # Windows integration tests
 ```
 
-The test project compiles the app's `Models/` and `Services/` directly and targets plain `net10.0`, so the tests also run on Linux/macOS.
+The portable tests compile `Models/` and `Services/` directly on `net10.0` and also run on Linux/macOS. The Windows suite references the WPF application and covers view models, DPAPI and startup and shutdown behavior. On Windows, `dotnet test PayloadPanda.sln` runs both suites.
 
 Or open `Source\PayloadPanda.sln` in Visual Studio and press F5.
 
@@ -184,6 +187,10 @@ Source/
 Architecture is plain MVVM with a Services layer. `MainViewModel` owns the tabs, the saved-request library and history; each tab is a `RequestWorkspaceViewModel`. `RequestComposer` is the single place that turns a request into its final URL, headers and body, and `HttpService`, `RawSocketService` and `CurlExporter` all build on it — so the two transports and the cURL export always agree on what a request means.
 
 ## Where your data lives
+
+If settings cannot be read, the app disables scripts and preserves the file until you explicitly replace it. An unreadable globals file stays untouched when saving other environments. Credentials that Windows cannot decrypt appear empty. Local saves retain their encrypted values until you replace them or remove the corresponding entry.
+
+The history snapshot budget is 256 Ki characters across body text and form fields. Larger bodies are omitted from history. Upload contents never enter history.
 
 | What | Where |
 | --- | --- |

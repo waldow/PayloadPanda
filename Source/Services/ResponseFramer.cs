@@ -66,21 +66,16 @@ internal sealed class ResponseFramer(bool headRequest)
                 continue;
             }
 
-            if (headRequest || status is 101 or 204 or 304)
+            var expected = ExpectedBodyLength(headRequest, status, headers);
+            if (expected.HasValue)
             {
-                _state = State.Complete;
+                _state = State.Length;
+                _bodyEnd = Math.Min(expected.Value, long.MaxValue - bodyStart) + bodyStart;
             }
-            else if (ResponseModel.FindHeader(headers, "Transfer-Encoding")
-                         ?.Contains("chunked", StringComparison.OrdinalIgnoreCase) == true)
+            else if (IsChunked(headers))
             {
                 _state = State.Chunked;
                 _chunkPos = bodyStart;
-            }
-            else if (long.TryParse(ResponseModel.FindHeader(headers, "Content-Length"),
-                         NumberStyles.None, CultureInfo.InvariantCulture, out var contentLength))
-            {
-                _state = State.Length;
-                _bodyEnd = Math.Min(contentLength, long.MaxValue - bodyStart) + bodyStart;
             }
             else
             {
@@ -89,6 +84,22 @@ internal sealed class ResponseFramer(bool headRequest)
             return;
         }
     }
+
+    // The final read can include bytes past the message. Use the same rule to
+    // stop reading and to limit the bytes made available to the response viewer.
+    internal static long? ExpectedBodyLength(bool head, int status, List<KeyValuePair<string, string>> headers)
+    {
+        if (head || status is 101 or 204 or 304)
+            return 0;
+        if (ResponseModel.FindHeader(headers, "Transfer-Encoding") is not null)
+            return null;
+        return long.TryParse(ResponseModel.FindHeader(headers, "Content-Length"),
+            NumberStyles.None, CultureInfo.InvariantCulture, out var length) ? length : null;
+    }
+
+    internal static bool IsChunked(List<KeyValuePair<string, string>> headers) =>
+        ResponseModel.FindHeader(headers, "Transfer-Encoding")?.Split(',')[^1].Trim()
+            .Equals("chunked", StringComparison.OrdinalIgnoreCase) == true;
 
     private void ReadChunks(byte[] data, int length)
     {

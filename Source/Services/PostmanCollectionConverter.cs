@@ -182,7 +182,17 @@ public static partial class PostmanCollectionConverter
         }
 
         var queryEntries = Objects(url["query"]).ToList();
+        static QueryParamData ReadParam(JsonObject q) => new()
+        {
+            Key = Str(q["key"]) ?? string.Empty,
+            Value = Str(q["value"]) ?? string.Empty,
+            KeyOnly = q["value"] is null,
+            IsEnabled = !Flag(q["disabled"]),
+            IsSecret = Flag(q["x-payloadpanda-secret"])
+        };
+
         var raw = Str(url["raw"]);
+        var structuredOnly = string.IsNullOrEmpty(raw);
         if (string.IsNullOrEmpty(raw))
         {
             // No raw form: assemble it from the parts.
@@ -190,13 +200,10 @@ public static partial class PostmanCollectionConverter
             var host = JoinParts(url["host"], ".");
             var port = Str(url["port"]);
             var path = JoinParts(url["path"], "/");
-            var query = string.Join('&', queryEntries
-                .Where(q => !Flag(q["disabled"]))
-                .Select(q => Str(q["value"]) is { } value ? $"{Str(q["key"])}={value}" : Str(q["key"])));
+            request.QueryParams.AddRange(queryEntries.Select(ReadParam));
             raw = (string.IsNullOrEmpty(protocol) ? string.Empty : protocol + "://") + host +
                   (string.IsNullOrEmpty(port) ? string.Empty : ":" + port) +
-                  (path.Length > 0 ? "/" + path : string.Empty) +
-                  (query.Length > 0 ? "?" + query : string.Empty);
+                  (path.Length > 0 ? "/" + path : string.Empty);
         }
 
         // Path variables (":id") get their value written into the URL.
@@ -216,15 +223,22 @@ public static partial class PostmanCollectionConverter
             raw = segment.Replace(raw, value.Replace("$", "$$"));
         }
 
-        // Keep dynamic Params rows as rows so a value such as "R&D" is encoded after
+        if (structuredOnly)
+        {
+            request.Url = raw;
+            return;
+        }
+
+        // Keep Params rows as rows so a value such as "R&D" is encoded after
         // substitution. Honor a raw URL edited by another client if it no longer matches.
         var grid = queryEntries.Where(q => Flag(q["x-payloadpanda-param"]) && !Flag(q["disabled"]))
-            .Select(q => new QueryParamData { Key = Str(q["key"]) ?? string.Empty, Value = Str(q["value"]) ?? string.Empty })
+            .Select(ReadParam)
             .ToList();
         if (grid.Count > 0)
         {
             var tail = string.Join('&', grid.Select(p =>
-                $"{VariableResolver.EncodeQueryTemplate(p.Key)}={VariableResolver.EncodeQueryTemplate(p.Value)}"));
+                p.KeyOnly ? VariableResolver.EncodeQueryTemplate(p.Key)
+                    : $"{VariableResolver.EncodeQueryTemplate(p.Key)}={VariableResolver.EncodeQueryTemplate(p.Value)}"));
             var hash = raw.IndexOf('#');
             var beforeFragment = hash < 0 ? raw : raw[..hash];
             var separator = beforeFragment.Length - tail.Length - 1;
@@ -243,7 +257,7 @@ public static partial class PostmanCollectionConverter
         {
             var key = Str(query["key"]);
             if (!string.IsNullOrEmpty(key))
-                request.QueryParams.Add(new QueryParamData { Key = key, Value = Str(query["value"]) ?? string.Empty, IsEnabled = false });
+                request.QueryParams.Add(ReadParam(query));
         }
     }
 
@@ -389,7 +403,7 @@ public static partial class PostmanCollectionConverter
                 var value = AuthParam(auth!, "apikey", "value");
                 if (AuthParam(auth!, "apikey", "in") == "query")
                 {
-                    request.QueryParams.Add(new QueryParamData { Key = key, Value = value });
+                    request.QueryParams.Add(new QueryParamData { Key = key, Value = value, IsSecret = true });
                 }
                 else
                 {
@@ -552,13 +566,12 @@ public static partial class PostmanCollectionConverter
             .Where(segment => !gridKeys.Contains(RequestComposer.DecodeQueryKey(segment)))
             .Select(SplitPair)
             .Concat(enabled.Select(p => (Key: VariableResolver.EncodeQueryTemplate(p.Key.Trim()),
-                Value: (string?)VariableResolver.EncodeQueryTemplate(p.Value))))
+                Value: p.KeyOnly && p.Value.Length == 0 ? null : VariableResolver.EncodeQueryTemplate(p.Value))))
             .ToList();
 
         var query = string.Join('&', pairs.Select(p => p.Value is null ? p.Key : $"{p.Key}={p.Value}"));
         var raw = basePart + (query.Length > 0 ? "?" + query : string.Empty) + fragment;
-        var hasTemplates = enabled.Any(p => VariableResolver.HasPlaceholders(p.Key) || VariableResolver.HasPlaceholders(p.Value));
-        if (disabled.Count == 0 && !hasTemplates)
+        if (disabled.Count == 0 && enabled.Count == 0)
             return JsonValue.Create(raw);
 
         var result = new JsonObject { ["raw"] = raw };
@@ -586,15 +599,20 @@ public static partial class PostmanCollectionConverter
             result["path"] = new JsonArray(path.Split('/').Select(part => (JsonNode?)JsonValue.Create(part)).ToArray());
 
         var queryArray = new JsonArray();
-        foreach (var (key, value) in pairs.Take(hasTemplates ? pairs.Count - enabled.Count : pairs.Count))
+        foreach (var (key, value) in pairs.Take(pairs.Count - enabled.Count))
             queryArray.Add(new JsonObject { ["key"] = key, ["value"] = value });
-        if (hasTemplates)
+        foreach (var param in enabled.Concat(disabled))
         {
-            foreach (var param in enabled)
-                queryArray.Add(new JsonObject { ["key"] = param.Key.Trim(), ["value"] = param.Value, ["x-payloadpanda-param"] = true });
+            var row = new JsonObject
+            {
+                ["key"] = param.Key.Trim(),
+                ["value"] = param.KeyOnly && param.Value.Length == 0 ? null : param.Value,
+                ["x-payloadpanda-param"] = true
+            };
+            if (param.IsSecret) row["x-payloadpanda-secret"] = true;
+            if (!param.IsEnabled) row["disabled"] = true;
+            queryArray.Add(row);
         }
-        foreach (var param in disabled)
-            queryArray.Add(new JsonObject { ["key"] = param.Key.Trim(), ["value"] = param.Value, ["disabled"] = true });
         result["query"] = queryArray;
         return result;
     }

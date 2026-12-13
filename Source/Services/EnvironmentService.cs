@@ -26,7 +26,11 @@ public class EnvironmentService
 
     public Task SaveAsync(EnvironmentModel environment) => WriteAsync(environment, FilePath(environment.Id));
 
-    public Task SaveGlobalsAsync(EnvironmentModel globals) => WriteAsync(globals, GlobalsFilePath);
+    public bool GlobalsUnavailable { get; private set; }
+
+    public Task SaveGlobalsAsync(EnvironmentModel globals) => GlobalsUnavailable
+        ? Task.FromException(new IOException("Globals could not be loaded. The original file was preserved."))
+        : WriteAsync(globals, GlobalsFilePath);
 
     private static async Task WriteAsync(EnvironmentModel environment, string path)
     {
@@ -39,7 +43,11 @@ public class EnvironmentService
     // entire batch succeeds, so a failed save leaves the editable originals intact.
     internal void SaveEdits(EnvironmentModel globals, IReadOnlyList<EnvironmentModel> environments, IEnumerable<Guid> removed)
     {
-        var changes = new List<(string Path, EnvironmentModel? Value)> { (GlobalsFilePath, globals) };
+        var changes = new List<(string Path, EnvironmentModel? Value)>();
+        if (!GlobalsUnavailable)
+            changes.Add((GlobalsFilePath, globals));
+        else if (globals.Variables.Count != 0)
+            throw new IOException("Globals are unavailable. Restore globals.json and restart before editing them.");
         changes.AddRange(environments.Select(e => (FilePath(e.Id), (EnvironmentModel?)e)));
         changes.AddRange(removed.Select(id => (FilePath(id), (EnvironmentModel?)null)));
 
@@ -113,13 +121,21 @@ public class EnvironmentService
         return results.OrderBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
     });
 
-    /// <summary>The stored globals, or an empty set when there are none yet (or the file is unreadable).</summary>
     public Task<EnvironmentModel> LoadGlobalsAsync() => Task.Run(() =>
     {
-        var globals = File.Exists(GlobalsFilePath) ? Read(GlobalsFilePath) : null;
-        globals ??= new EnvironmentModel();
-        globals.Name = "Globals";
-        return globals;
+        GlobalsUnavailable = true;
+        try
+        {
+            var globals = ReadModel(GlobalsFilePath);
+            globals.Name = "Globals";
+            GlobalsUnavailable = false;
+            return globals;
+        }
+        catch (FileNotFoundException)
+        {
+            GlobalsUnavailable = false;
+            return new EnvironmentModel { Name = "Globals" };
+        }
     });
 
     public void Delete(Guid id)
@@ -129,17 +145,23 @@ public class EnvironmentService
             File.Delete(path);
     }
 
+    private static EnvironmentModel ReadModel(string file)
+    {
+        using var doc = JsonDocument.Parse(File.ReadAllText(file));
+        if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.EnumerateObject()
+                .Any(p => p.Name.Equals("variables", StringComparison.OrdinalIgnoreCase) && p.Value.ValueKind == JsonValueKind.Array))
+            throw new JsonException("Expected an array of variables.");
+        var environment = doc.RootElement.Deserialize<EnvironmentModel>(JsonDefaults.Read)!;
+        environment.Normalize();
+        environment.SecretsUnreadable = !UnprotectInPlace(environment);
+        return environment;
+    }
+
     private static EnvironmentModel? Read(string file)
     {
         try
         {
-            var environment = JsonSerializer.Deserialize<EnvironmentModel>(File.ReadAllText(file), JsonDefaults.Read);
-            if (environment is null)
-                return null;
-
-            environment.Normalize();
-            environment.SecretsUnreadable = !UnprotectInPlace(environment);
-            return environment;
+            return ReadModel(file);
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
@@ -153,8 +175,8 @@ public class EnvironmentService
     internal static EnvironmentModel BuildEncryptedCopy(EnvironmentModel environment)
     {
         var copy = environment.Clone();
-        foreach (var variable in copy.Variables.Where(v => v.IsSecret))
-            variable.Value = SecretProtector.Protect(variable.Value) ?? string.Empty;
+        foreach (var variable in copy.Variables)
+            variable.Value = SecretProtector.ForStorage(variable.Value, variable.UnreadableValue, variable.IsSecret);
         return copy;
     }
 
@@ -164,9 +186,8 @@ public class EnvironmentService
         var ok = true;
         foreach (var variable in environment.Variables)
         {
-            if (!SecretProtector.TryUnprotect(variable.Value, out var plaintext))
-                ok = false;
-            variable.Value = plaintext ?? string.Empty;
+            variable.Value = SecretProtector.ReadStored(variable.Value, out variable.UnreadableValue);
+            ok &= variable.UnreadableValue is null;
         }
         return ok;
     }

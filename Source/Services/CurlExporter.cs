@@ -68,6 +68,15 @@ public static class CurlExporter
             bodyArgs.Append(nl).Append("--data-raw ").Append(Quote(body, style));
         }
 
+        // An explicit -X POST without a data option is treated as a custom GET by
+        // curl's redirect engine, so a 301/302 would repeat the POST.
+        if (request.FollowRedirects && composed.Method == HttpMethodType.POST && bodyArgs.Length == 0)
+        {
+            bodyArgs.Append(nl).Append("--data-raw ").Append(Quote("", style));
+            if (composed.GetHeader("Content-Type") is null)
+                bodyArgs.Append(nl).Append("-H ").Append(Quote("Content-Type:", style));
+        }
+
         var sb = new StringBuilder(cmd);
 
         // -I sends HEAD and stops after the headers; -X HEAD would wait for a body forever.
@@ -88,6 +97,17 @@ public static class CurlExporter
                 !h.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase));
             if (hasCustomCredential)
                 warnings.Add("automatic redirects were omitted to keep custom credential headers on the original origin");
+            else if (composed.Method is not (HttpMethodType.GET or HttpMethodType.HEAD) && !bodyImpliesPost)
+            {
+                // -L pins an explicit -X verb even on a 303. Older curl versions fail
+                // on --follow before sending anything, instead of replaying the write.
+                sb.Append(" --follow");
+                // curl treats --data/-F as a POST internally even for -X PUT/PATCH/etc.
+                // Keep these bodies on 301/302. A 303 still changes the method to GET.
+                if (bodyArgs.Length > 0)
+                    sb.Append(" --post301 --post302");
+                warnings.Add("redirects with an explicit method require curl 8.16 or newer");
+            }
             else
                 sb.Append(" -L");
         }
